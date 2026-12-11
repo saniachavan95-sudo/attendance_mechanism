@@ -1,0 +1,1884 @@
+import { excelClockDateSeconds } from "./work-duration.js";
+import {
+  extractAttendanceData,
+  fillAttendanceTemplate,
+  recalculateWorkingDayTotals,
+} from "./attendance.js";
+import {
+  extractDetailedReportEmployees,
+  consolidateSimplifiedReportHeader,
+  fillSimplifiedReportTemplate,
+} from "./reports.js";
+import {
+  APPROVED_HALF_DAY,
+  approvedHalfDayBalanceUpdates,
+  findAnnualPaidLeaveViolations,
+  getFinancialYearStartYear,
+} from "./paid-leaves.js";
+import {
+  getWorkbookPreviewFillTone,
+  getWorkbookCellText,
+  getWorkbookCellStyle,
+  getWorkbookPreviewFillColor,
+  getWorkbookPreviewDimensions,
+} from "./workbook-preview.js";
+import {
+  applyWfhWorkbookSync,
+  meetRangeForWfhWorkbook,
+  previewWfhWorkbookSync,
+} from "./wfh-sync.js";
+import { resetWfhInterface, initializeWfhInterface, refreshWfhRoster } from "./wfh-ui.js";
+import "./style.css";
+import "./remember-me.css";
+import "./publish.css";
+import "./theme.css";
+import "./employee-selection.css";
+import "./wfh.css";
+
+const elements = {
+  loginView: document.querySelector("#login-view"),
+  hrView: document.querySelector("#hr-view"),
+  adminView: document.querySelector("#admin-view"),
+  loginForm: document.querySelector("#login-form"),
+  username: document.querySelector("#username"),
+  password: document.querySelector("#password"),
+  rememberMe: document.querySelector("#remember-me"),
+  loginButton: document.querySelector("#login-button"),
+  loginError: document.querySelector("#login-error"),
+  setupNote: document.querySelector("#setup-note"),
+  topbarNote: document.querySelector("#topbar-note"),
+  themeToggle: document.querySelector("#theme-toggle"),
+  themeToggleLabel: document.querySelector("#theme-toggle-label"),
+  sessionControls: document.querySelector("#session-controls"),
+  roleBadge: document.querySelector("#role-badge"),
+  logoutButton: document.querySelector("#logout-button"),
+  rawInput: document.querySelector("#raw-file"),
+  dropZone: document.querySelector("#drop-zone"),
+  fileSummary: document.querySelector("#file-summary"),
+  fileName: document.querySelector("#file-name"),
+  fileDetails: document.querySelector("#file-details"),
+  editEmployeeSelection: document.querySelector("#edit-employee-selection"),
+  changeFile: document.querySelector("#change-file"),
+  employeeSelection: document.querySelector("#employee-selection"),
+  employeeSelectionCount: document.querySelector("#employee-selection-count"),
+  employeeSearch: document.querySelector("#employee-search"),
+  employeeSelectAll: document.querySelector("#employee-select-all"),
+  employeeClearSelection: document.querySelector("#employee-clear-selection"),
+  employeeList: document.querySelector("#employee-list"),
+  employeeScheduleStatus: document.querySelector("#employee-schedule-status"),
+  generateButton: document.querySelector("#generate-button"),
+  errorMessage: document.querySelector("#error-message"),
+  successMessage: document.querySelector("#success-message"),
+  refreshHrWorkbooks: document.querySelector("#refresh-hr-workbooks"),
+  hrWorkbooksError: document.querySelector("#hr-workbooks-error"),
+  hrWorkbooksSuccess: document.querySelector("#hr-workbooks-success"),
+  hrWorkbooksLoading: document.querySelector("#hr-workbooks-loading"),
+  hrWorkbooksEmpty: document.querySelector("#hr-workbooks-empty"),
+  hrWorkbooksPanel: document.querySelector("#hr-workbooks-panel"),
+  hrWorkbooksBody: document.querySelector("#hr-workbooks-body"),
+  workbookPreviewDialog: document.querySelector("#workbook-preview-dialog"),
+  workbookPreviewTitle: document.querySelector("#workbook-preview-title"),
+  workbookPreviewStatus: document.querySelector("#workbook-preview-status"),
+  workbookPreviewContent: document.querySelector("#workbook-preview-content"),
+  workbookPreviewHeading: document.querySelector(".workbook-preview-header .eyebrow"),
+  saveWorkbookEdit: document.querySelector("#save-workbook-edit"),
+  closeWorkbookPreview: document.querySelector("#close-workbook-preview"),
+  refreshWorkbooks: document.querySelector("#refresh-workbooks"),
+  adminError: document.querySelector("#admin-error"),
+  adminLoading: document.querySelector("#admin-loading"),
+  adminEmpty: document.querySelector("#admin-empty"),
+  workbooksPanel: document.querySelector("#workbooks-panel"),
+  workbooksBody: document.querySelector("#workbooks-body"),
+  workbooksCount: document.querySelector("#workbooks-count"),
+};
+
+let selectedFile = null;
+let attendanceData = null;
+let selectedEmployeeIds = new Set();
+let employeeSchedules = new Map();
+let excelJsPromise;
+let csrfToken = null;
+let activeEmployeePreview = null;
+let activeWfhSync = null;
+const employeeScheduleSaveQueues = new Map();
+
+function getExcelJS() {
+  if (!excelJsPromise) {
+    excelJsPromise = import("exceljs").then((module) => module.default);
+  }
+  return excelJsPromise;
+}
+
+function applyTheme(theme) {
+  const isDark = theme === "dark";
+  document.documentElement.dataset.theme = isDark ? "dark" : "light";
+  elements.themeToggle.setAttribute("aria-label", `Switch to ${isDark ? "light" : "dark"} theme`);
+  elements.themeToggle.setAttribute("aria-pressed", String(isDark));
+  elements.themeToggleLabel.textContent = `${isDark ? "Light" : "Dark"} mode`;
+  document.querySelector('meta[name="theme-color"]').content = isDark ? "#151726" : "#f5f5fc";
+}
+
+function initializeTheme() {
+  const savedTheme = localStorage.getItem("daymark-theme");
+  const systemPrefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const theme = savedTheme === "light" || savedTheme === "dark"
+    ? savedTheme
+    : systemPrefersDark ? "dark" : "light";
+  applyTheme(theme);
+  elements.themeToggle.addEventListener("click", () => {
+    const nextTheme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    applyTheme(nextTheme);
+    localStorage.setItem("daymark-theme", nextTheme);
+  });
+}
+
+function setDefaultDropText() {
+  elements.dropZone.querySelector(".drop-primary").textContent = "Drop your workbook here";
+  const browseText = document.createElement("span");
+  browseText.textContent = "browse files";
+  elements.dropZone.querySelector(".drop-secondary").replaceChildren("or ", browseText);
+}
+
+function setMessage(element, message) {
+  element.textContent = message;
+  element.hidden = false;
+}
+
+function clearUploadMessages() {
+  elements.errorMessage.hidden = true;
+  elements.successMessage.hidden = true;
+}
+
+async function requestJson(url, options = {}) {
+  const response = await fetch(url, { credentials: "same-origin", ...options });
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("The server returned an unreadable response. Try again.");
+  }
+  if (!response.ok) throw new Error(payload.error || "The request could not be completed.");
+  return payload;
+}
+
+function showLogin(setupRequired = false) {
+  csrfToken = null;
+  resetWfhInterface();
+  elements.loginView.hidden = false;
+  elements.hrView.hidden = true;
+  elements.adminView.hidden = true;
+  elements.sessionControls.hidden = true;
+  elements.topbarNote.hidden = false;
+  elements.setupNote.hidden = !setupRequired;
+}
+
+async function showDashboard(session) {
+  csrfToken = session.csrfToken;
+  elements.loginView.hidden = true;
+  elements.hrView.hidden = session.user.role !== "hr";
+  elements.adminView.hidden = session.user.role !== "admin";
+  elements.sessionControls.hidden = false;
+  elements.topbarNote.hidden = true;
+  elements.roleBadge.textContent = `${session.user.role.toUpperCase()} · ${session.user.username}`;
+  if (session.user.role === "admin") await refreshWorkbookList();
+  else {
+    if (!localStorage.getItem("daymark-theme")) applyTheme("dark");
+    document.querySelector("#hr-overview-reports").textContent = "—";
+    await Promise.all([refreshHrWorkbookList(), initializeWfhInterface(csrfToken)]);
+  }
+}
+
+function formatDate(value) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Unknown date";
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function createTableCell(value) {
+  const cell = document.createElement("td");
+  cell.textContent = value;
+  return cell;
+}
+
+function renderWorkbooks(records) {
+  elements.workbooksBody.replaceChildren();
+  for (const record of records) {
+    const row = document.createElement("tr");
+    row.append(
+      createTableCell(record.filename),
+      createTableCell(String(record.employeeCount)),
+      createTableCell(record.createdBy),
+      createTableCell(formatDate(record.createdAt)),
+    );
+    const downloadCell = document.createElement("td");
+    const downloadLink = document.createElement("a");
+    downloadLink.className = "download-link";
+    downloadLink.href = `/api/workbooks/${encodeURIComponent(record.id)}/download`;
+    downloadLink.textContent = "Download";
+    downloadCell.append(downloadLink);
+    row.append(downloadCell);
+    elements.workbooksBody.append(row);
+  }
+  elements.workbooksCount.textContent = `${records.length} ${records.length === 1 ? "workbook" : "workbooks"} available`;
+  elements.workbooksPanel.hidden = records.length === 0;
+  elements.adminEmpty.hidden = records.length !== 0;
+}
+
+function renderHrWorkbooks(records) {
+  document.querySelector("#hr-overview-reports").textContent = String(records.length);
+  elements.hrWorkbooksBody.replaceChildren();
+  for (const record of records) {
+    const isSimplified = record.kind === "simplified";
+    const row = document.createElement("tr");
+    row.append(
+      createTableCell(record.filename),
+      createTableCell(isSimplified ? "Simplified" : "Detailed · HR only"),
+      createTableCell(String(record.employeeCount)),
+      createTableCell(formatDate(record.createdAt)),
+      createTableCell(
+        isSimplified
+          ? record.stale ? "Simplified · Stale draft" : record.status === "draft" ? "Simplified · Draft" : "Simplified · Published"
+          : "HR only",
+      ),
+    );
+    const actionCell = document.createElement("td");
+    actionCell.className = "hr-report-actions";
+    const previewButton = document.createElement("button");
+    previewButton.className = "preview-button";
+    previewButton.type = "button";
+    previewButton.textContent = "Preview";
+    previewButton.setAttribute("aria-label", `Preview ${record.filename}`);
+    previewButton.addEventListener("click", () => previewHrWorkbook(record, previewButton));
+    actionCell.append(previewButton);
+
+    if (isSimplified) {
+      if (record.status === "draft" && !record.stale) {
+        const publishButton = document.createElement("button");
+        publishButton.className = "publish-button";
+        publishButton.type = "button";
+        publishButton.textContent = "Publish";
+        publishButton.addEventListener("click", () => publishHrWorkbook(record.id, publishButton));
+        actionCell.append(publishButton);
+      }
+    } else {
+      const employeePreviewButton = document.createElement("button");
+      employeePreviewButton.className = "employee-preview-button";
+      employeePreviewButton.type = "button";
+      employeePreviewButton.textContent = "Employees";
+      employeePreviewButton.setAttribute("aria-label", `Preview employees in ${record.filename}`);
+      employeePreviewButton.addEventListener("click", () =>
+        previewHrEmployees(record.id, record.filename, employeePreviewButton),
+      );
+      actionCell.append(employeePreviewButton);
+
+      const simplifiedButton = document.createElement("button");
+      simplifiedButton.className = "simplified-button";
+      simplifiedButton.type = "button";
+      simplifiedButton.textContent = "Create simplified";
+      simplifiedButton.setAttribute("aria-label", `Create simplified report from ${record.filename}`);
+      simplifiedButton.addEventListener("click", () => createSimplifiedReport(record, simplifiedButton));
+      actionCell.append(simplifiedButton);
+
+      if (record.status === "draft") {
+        const syncButton = document.createElement("button");
+        syncButton.className = "simplified-button";
+        syncButton.type = "button";
+        syncButton.textContent = "Sync WFH Attendance";
+        syncButton.setAttribute("aria-label", `Sync WFH attendance into ${record.filename}`);
+        syncButton.addEventListener("click", () => openWfhSync(record, syncButton));
+        actionCell.append(syncButton);
+      }
+    }
+
+    const deleteButton = document.createElement("button");
+    deleteButton.className = "delete-button";
+    deleteButton.type = "button";
+    deleteButton.textContent = "Delete";
+    deleteButton.setAttribute("aria-label", `Delete ${record.filename}`);
+    deleteButton.addEventListener("click", () => deleteHrWorkbook(record.id, record.filename, deleteButton));
+    actionCell.append(deleteButton);
+    row.append(actionCell);
+    elements.hrWorkbooksBody.append(row);
+  }
+  elements.hrWorkbooksPanel.hidden = records.length === 0;
+  elements.hrWorkbooksEmpty.hidden = records.length !== 0;
+}
+
+async function refreshWorkbookList() {
+  elements.adminError.hidden = true;
+  elements.adminLoading.hidden = false;
+  elements.adminEmpty.hidden = true;
+  elements.workbooksPanel.hidden = true;
+  elements.refreshWorkbooks.disabled = true;
+  try {
+    renderWorkbooks(await requestJson("/api/workbooks"));
+  } catch (error) {
+    setMessage(elements.adminError, error instanceof Error ? error.message : "The workbook list could not be loaded.");
+  } finally {
+    elements.adminLoading.hidden = true;
+    elements.refreshWorkbooks.disabled = false;
+  }
+}
+
+async function refreshHrWorkbookList() {
+  elements.hrWorkbooksError.hidden = true;
+  elements.hrWorkbooksSuccess.hidden = true;
+  elements.hrWorkbooksLoading.hidden = false;
+  elements.hrWorkbooksEmpty.hidden = true;
+  elements.hrWorkbooksPanel.hidden = true;
+  elements.refreshHrWorkbooks.disabled = true;
+  try {
+    renderHrWorkbooks(await requestJson("/api/hr/workbooks"));
+  } catch (error) {
+    setMessage(elements.hrWorkbooksError, error instanceof Error ? error.message : "Your reports could not be loaded.");
+  } finally {
+    elements.hrWorkbooksLoading.hidden = true;
+    elements.refreshHrWorkbooks.disabled = false;
+  }
+}
+
+async function publishHrWorkbook(id, button) {
+  button.disabled = true;
+  elements.hrWorkbooksError.hidden = true;
+  try {
+    const record = await requestJson(`/api/hr/workbooks/${encodeURIComponent(id)}/publish`, {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken ?? "" },
+    });
+    await refreshHrWorkbookList();
+    setMessage(elements.hrWorkbooksSuccess, `${record.filename} is now published for admin review.`);
+  } catch (error) {
+    setMessage(elements.hrWorkbooksError, error instanceof Error ? error.message : "The report could not be published.");
+    button.disabled = false;
+  }
+}
+
+function getColumnLabel(columnNumber) {
+  let label = "";
+  let number = columnNumber;
+  while (number > 0) {
+    const remainder = (number - 1) % 26;
+    label = String.fromCharCode(65 + remainder) + label;
+    number = Math.floor((number - 1) / 26);
+  }
+  return label;
+}
+
+function renderWorkbookPreview(workbook, { simplified = false } = {}) {
+  const worksheet = workbook.worksheets[0];
+  if (!worksheet) throw new Error("This report does not contain a worksheet to preview.");
+
+  if (simplified) consolidateSimplifiedReportHeader(worksheet);
+  const { rowCount, columnCount } = getWorkbookPreviewDimensions(worksheet);
+  if (!worksheet.actualRowCount || !worksheet.actualColumnCount) {
+    elements.workbookPreviewStatus.textContent = "This worksheet has no report data to preview.";
+    elements.workbookPreviewContent.replaceChildren();
+    return;
+  }
+
+  const visibleRows = Math.min(rowCount, 300);
+  const visibleColumns = Math.min(columnCount, 40);
+  const table = document.createElement("table");
+  table.className = simplified ? "preview-table simplified-preview-table" : "preview-table";
+  table.setAttribute("aria-label", `${worksheet.name} report preview`);
+
+  const tableHead = document.createElement("thead");
+  const headingRow = document.createElement("tr");
+  const rowHeading = document.createElement("th");
+  rowHeading.scope = "col";
+  rowHeading.textContent = "#";
+  headingRow.append(rowHeading);
+  for (let columnNumber = 1; columnNumber <= visibleColumns; columnNumber += 1) {
+    const heading = document.createElement("th");
+    heading.scope = "col";
+    heading.textContent = getColumnLabel(columnNumber);
+    headingRow.append(heading);
+  }
+  tableHead.append(headingRow);
+
+  const tableBody = document.createElement("tbody");
+  for (let rowNumber = 1; rowNumber <= visibleRows; rowNumber += 1) {
+    const row = document.createElement("tr");
+    const rowLabel = document.createElement("th");
+    rowLabel.scope = "row";
+    rowLabel.textContent = String(rowNumber);
+    row.append(rowLabel);
+    for (let columnNumber = 1; columnNumber <= visibleColumns; columnNumber += 1) {
+      const cell = document.createElement("td");
+      const workbookCell = worksheet.getCell(rowNumber, columnNumber);
+      cell.textContent = getWorkbookCellText(workbookCell);
+      if (!simplified) {
+        const workbookCellStyle = getWorkbookCellStyle(workbookCell);
+        const isStatusRow = worksheet.getCell(rowNumber, 1).text?.trim().toLowerCase() === "status";
+        const isUnclassifiedStatusDay = columnNumber >= 2 && columnNumber <= 32 && (
+          (isStatusRow && getWorkbookCellText(workbookCell).trim().toUpperCase() === "A-#") ||
+          [1, 2].some((rowOffset) => {
+            const statusRow = worksheet.getCell(rowNumber + rowOffset, 1);
+            const statusCell = worksheet.getCell(rowNumber + rowOffset, columnNumber);
+            return statusRow.text?.trim().toLowerCase() === "status" &&
+              getWorkbookCellText(statusCell).trim().toUpperCase() === "A-#";
+          })
+        );
+        const fillColor = getWorkbookPreviewFillColor(
+          workbookCell,
+          isStatusRow && columnNumber >= 2 && columnNumber <= 32,
+          isUnclassifiedStatusDay,
+        );
+        const fillTone = getWorkbookPreviewFillTone(fillColor);
+        cell.classList.add(`workbook-cell-${fillTone}-fill`);
+        if (fillTone !== "theme") cell.style.backgroundColor = `#${fillColor.slice(-6)}`;
+        const fontColor = workbookCellStyle.font?.color?.argb;
+        if (typeof fontColor === "string") cell.style.color = `#${fontColor.slice(-6)}`;
+        if (workbookCellStyle.font?.bold) cell.style.fontWeight = "700";
+      }
+      row.append(cell);
+    }
+    tableBody.append(row);
+  }
+  table.append(tableHead, tableBody);
+  elements.workbookPreviewContent.replaceChildren(table);
+
+  const limitsReached = rowCount > visibleRows || columnCount > visibleColumns;
+  elements.workbookPreviewStatus.textContent = `Worksheet: ${worksheet.name}. Showing ${visibleRows} of ${rowCount} rows and ${visibleColumns} of ${columnCount} columns.` +
+      (limitsReached ? " Download the workbook to review the full report." : "");
+}
+
+async function loadHrWorkbook(id) {
+  const response = await fetch(`/api/hr/workbooks/${encodeURIComponent(id)}/preview`, {
+    credentials: "same-origin",
+  });
+  if (!response.ok) {
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error("The report could not be loaded. Try again.");
+    }
+    throw new Error(payload.error || "The report could not be loaded. Try again.");
+  }
+  const ExcelJS = await getExcelJS();
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await response.arrayBuffer());
+  return workbook;
+}
+
+async function previewHrWorkbook({ id, filename, kind }, button) {
+  button.disabled = true;
+  activeEmployeePreview = null;
+  elements.saveWorkbookEdit.hidden = true;
+  elements.workbookPreviewHeading.textContent = "REPORT PREVIEW";
+  elements.workbookPreviewTitle.textContent = filename;
+  elements.workbookPreviewStatus.className = "preview-status";
+  elements.workbookPreviewStatus.textContent = "Loading report preview…";
+  elements.workbookPreviewContent.replaceChildren();
+  elements.workbookPreviewDialog.showModal();
+  try {
+    renderWorkbookPreview(await loadHrWorkbook(id), { simplified: kind === "simplified" });
+  } catch (error) {
+    elements.workbookPreviewStatus.classList.add("message-error");
+    elements.workbookPreviewStatus.textContent =
+      error instanceof Error ? error.message : "The report preview could not be loaded. Try again.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function displayPreviewValue(value) {
+  const text = value == null ? "" : String(value).trim();
+  return text || "—";
+}
+
+function createPreviewTable(label, headers, rows) {
+  const table = document.createElement("table");
+  table.className = "employee-data-table";
+  table.setAttribute("aria-label", label);
+  const head = document.createElement("thead");
+  const headingRow = document.createElement("tr");
+  for (const header of headers) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = header;
+    headingRow.append(cell);
+  }
+  head.append(headingRow);
+
+  const body = document.createElement("tbody");
+  for (const values of rows) {
+    const row = document.createElement("tr");
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.textContent = displayPreviewValue(value);
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(head, body);
+  return table;
+}
+
+function employeeProfileRows(employee) {
+  return [
+    ["Person ID", employee.personId],
+    ["Department", employee.department],
+    ["Position", employee.position],
+    ["Joining date", employee.joiningDate],
+  ];
+}
+
+function employeeSummaryRows(employee) {
+  return [
+    ["Total days", employee.totalDays],
+    ["Working days", employee.totalWorkingDays],
+    ["Leaves", employee.leaves],
+    ["Late marks", employee.lateMarks],
+    ["Half days", employee.lateMarkHalfDays],
+    ["After late mark working days", employee.afterLateWorkingDays],
+    ["Paid leaves remaining", employee.leaveBalance],
+  ];
+}
+
+function createPreviewSection(title, className) {
+  const section = document.createElement("section");
+  section.className = className;
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  section.append(heading);
+  return section;
+}
+
+function renderEmployeeInfographic(container, employee) {
+  const profile = document.createElement("section");
+  profile.className = "employee-profile-card";
+  const identity = document.createElement("div");
+  identity.className = "employee-profile-identity";
+  const avatar = document.createElement("span");
+  avatar.className = "employee-avatar";
+  avatar.setAttribute("aria-hidden", "true");
+  avatar.textContent = employee.name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+  const identityText = document.createElement("div");
+  const name = document.createElement("h3");
+  name.textContent = employee.name;
+  const identifier = document.createElement("p");
+  identifier.textContent = employee.personId
+    ? `Employee record · ${employee.personId}`
+    : "Employee record";
+  identityText.append(name, identifier);
+  identity.append(avatar, identityText);
+  const profileFields = document.createElement("dl");
+  profileFields.className = "employee-profile-fields";
+  for (const [label, value] of employeeProfileRows(employee)) {
+    const field = document.createElement("div");
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const description = document.createElement("dd");
+    description.textContent = displayPreviewValue(value);
+    field.append(term, description);
+    profileFields.append(field);
+  }
+  profile.append(identity, profileFields);
+  container.append(profile);
+
+  const summary = createPreviewSection("Monthly summary", "employee-summary-section");
+  const metricGrid = document.createElement("div");
+  metricGrid.className = "employee-metric-grid";
+  employeeSummaryRows(employee).forEach(([label, value], index) => {
+    const card = document.createElement("article");
+    card.className = "employee-metric-card";
+    card.dataset.metric = String(index);
+    const metricLabel = document.createElement("span");
+    metricLabel.textContent = label;
+    const metricValue = document.createElement("strong");
+    metricValue.textContent = displayPreviewValue(value);
+    card.append(metricLabel, metricValue);
+    metricGrid.append(card);
+  });
+  summary.append(metricGrid);
+  container.append(summary);
+
+  const dailySection = createPreviewSection("Daily attendance", "employee-daily-section");
+  const days = document.createElement("div");
+  days.className = "employee-day-grid";
+  for (const day of employee.dailyAttendance) {
+    const card = document.createElement("article");
+    card.className = `employee-day-card ${attendanceStatusClass(day.status)}`;
+    const date = document.createElement("strong");
+    date.textContent = `${day.weekday ? `${day.weekday} · ` : ""}${day.date || "Date unavailable"}`;
+    const status = document.createElement("span");
+    status.className = "employee-day-status";
+    status.textContent = displayPreviewValue(day.status);
+    const times = document.createElement("div");
+    times.className = "employee-day-times";
+    const checkIn = document.createElement("span");
+    checkIn.textContent = `In ${displayPreviewValue(day.checkIn)}`;
+    const checkOut = document.createElement("span");
+    checkOut.textContent = `Out ${displayPreviewValue(day.checkOut)}`;
+    times.append(checkIn, checkOut);
+    card.append(date, status, times);
+    days.append(card);
+  }
+  dailySection.append(days);
+  container.append(dailySection);
+}
+
+function attendanceStatusClass(status) {
+  const normalized = String(status ?? "").trim().toUpperCase();
+  if (["P", "PRESENT", "W", "WORKED"].includes(normalized)) return "is-present";
+  if (["A", "ABSENT"].includes(normalized)) return "is-absent";
+  if (["L", "LEAVE", APPROVED_HALF_DAY].includes(normalized)) return "is-leave";
+  if (["WO", "WEEKLY OFF"].includes(normalized)) return "is-weekly-off";
+  return "is-unknown";
+}
+
+function renderEmployeeTable(container, employee) {
+  const profile = createPreviewSection("Employee details", "employee-table-section");
+  profile.append(createPreviewTable("Employee details", ["Field", "Value"], employeeProfileRows(employee)));
+  container.append(profile);
+
+  const summary = createPreviewSection("Monthly summary", "employee-table-section");
+  summary.append(createPreviewTable("Monthly summary", ["Measure", "Value"], employeeSummaryRows(employee)));
+  container.append(summary);
+
+  const daily = createPreviewSection("Daily attendance", "employee-table-section");
+  daily.append(createPreviewTable(
+    "Daily attendance",
+    ["Date", "Weekday", "Check-in", "Check-out", "Status"],
+    employee.dailyAttendance.map((day) => [day.date, day.weekday, day.checkIn, day.checkOut, day.status]),
+  ));
+  container.append(daily);
+}
+
+function addWorkbookCellLocation(input, workbook, location, mirrorLocation = null) {
+  const cell = workbook.worksheets[0].getCell(location.row, location.column);
+  input.dataset.row = String(location.row);
+  input.dataset.column = String(location.column);
+  input.dataset.originalText = cell.text ?? "";
+  if (mirrorLocation) {
+    input.dataset.mirrorRow = String(mirrorLocation.row);
+    input.dataset.mirrorColumn = String(mirrorLocation.column);
+  }
+}
+
+function appendEmployeeEditField(container, workbook, labelText, value, location, mirrorLocation = null) {
+  const field = document.createElement("label");
+  field.className = "employee-edit-field";
+  const label = document.createElement("span");
+  label.textContent = labelText;
+  const input = document.createElement("input");
+  input.className = "employee-edit-input";
+  input.type = "text";
+  input.value = value == null ? "" : String(value);
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", labelText);
+  addWorkbookCellLocation(input, workbook, location, mirrorLocation);
+  field.append(label, input);
+  container.append(field);
+}
+
+function appendEmployeeAttendanceInput(row, workbook, value, location, label) {
+  const cell = document.createElement("td");
+  const input = document.createElement("input");
+  input.className = "employee-edit-input employee-attendance-input";
+  input.type = "text";
+  input.value = value ?? "";
+  input.autocomplete = "off";
+  input.setAttribute("aria-label", label);
+  addWorkbookCellLocation(input, workbook, location);
+  cell.append(input);
+  row.append(cell);
+  return input;
+}
+
+const EMPLOYEE_STATUS_OPTIONS = [
+  ["", "—"],
+  ["P", "Present (P)"],
+  ["A", "Absent (A)"],
+  ["WO", "Week Off (WO)"],
+  ["PL", "Planned Leave (PL)"],
+  ["SL", "Sick Leave (SL)"],
+  ["CL", "Casual Leave (CL)"],
+  ["WFH", "Work From Home (WFH)"],
+  ["DL", "Declared Holiday (DL)"],
+  [APPROVED_HALF_DAY, "Approved half day (0.5 paid leave)"],
+];
+
+function appendEmployeeStatusSelect(row, workbook, value, location, label) {
+  const cell = document.createElement("td");
+  const select = document.createElement("select");
+  select.className = "employee-edit-input employee-attendance-input employee-status-select";
+  select.setAttribute("aria-label", label);
+  const currentStatus = String(value ?? "").trim();
+  const normalizedStatus = currentStatus.toUpperCase();
+  const options = [...EMPLOYEE_STATUS_OPTIONS];
+  if (currentStatus && !options.some(([optionValue]) => optionValue === normalizedStatus)) {
+    options.push([normalizedStatus, `Existing status (${currentStatus})`]);
+  }
+  for (const [optionValue, optionLabel] of options) {
+    const option = document.createElement("option");
+    option.value = optionValue;
+    option.textContent = optionLabel;
+    select.append(option);
+  }
+  select.value = normalizedStatus;
+  addWorkbookCellLocation(select, workbook, location);
+  cell.append(select);
+  row.append(cell);
+  return select;
+}
+
+function appendWeekdayOffControls(container, employee, statusInputs) {
+  const controls = document.createElement("div");
+  controls.className = "employee-week-off-controls";
+  const weekdayLabel = document.createElement("label");
+  weekdayLabel.textContent = "Weekday";
+  const weekdaySelect = document.createElement("select");
+  weekdaySelect.className = "employee-weekday-select";
+  weekdaySelect.setAttribute("aria-label", "Select weekday to set as week off");
+  const weekdays = [...new Set(employee.dailyAttendance.map((day) => day.weekday).filter(Boolean))];
+  for (const weekday of weekdays) {
+    const option = document.createElement("option");
+    option.value = weekday;
+    option.textContent = weekday;
+    weekdaySelect.append(option);
+  }
+  weekdayLabel.append(weekdaySelect);
+
+  const button = document.createElement("button");
+  button.className = "employee-edit-button employee-week-off-button";
+  button.type = "button";
+  button.textContent = "Set week off";
+  button.disabled = weekdays.length === 0;
+  button.addEventListener("click", () => {
+    const weekday = weekdaySelect.value;
+    const matchingDays = statusInputs.filter((day) => day.weekday === weekday);
+    for (const day of matchingDays) day.input.value = "WO";
+    elements.workbookPreviewStatus.textContent =
+      `Marked ${matchingDays.length} ${weekday} date${matchingDays.length === 1 ? "" : "s"} as week off. Save changes to apply.`;
+  });
+  controls.append(weekdayLabel, button);
+  container.append(controls);
+}
+
+function renderEmployeeEditForm(container, employee, workbook) {
+  const profile = createPreviewSection("Editable employee details", "employee-table-section");
+  const fields = document.createElement("div");
+  fields.className = "employee-edit-fields";
+  const id = document.createElement("div");
+  id.className = "employee-edit-field employee-edit-id";
+  const idLabel = document.createElement("span");
+  idLabel.textContent = "Person ID";
+  const idValue = document.createElement("strong");
+  idValue.textContent = displayPreviewValue(employee.personId);
+  id.append(idLabel, idValue);
+  fields.append(id);
+  appendEmployeeEditField(
+    fields,
+    workbook,
+    "Name",
+    employee.name,
+    employee.cellLocations.name,
+    { row: employee.cellLocations.name.mirrorRow, column: employee.cellLocations.name.mirrorColumn },
+  );
+  appendEmployeeEditField(fields, workbook, "Department", employee.department, employee.cellLocations.department);
+  appendEmployeeEditField(fields, workbook, "Position", employee.position, employee.cellLocations.position);
+  appendEmployeeEditField(fields, workbook, "Joining date", employee.joiningDate, employee.cellLocations.joiningDate);
+  profile.append(fields);
+  container.append(profile);
+
+  const summary = createPreviewSection("Calculated monthly totals", "employee-table-section");
+  summary.append(createPreviewTable(
+    "Calculated monthly totals",
+    ["Measure", "Value"],
+    employeeSummaryRows(employee).filter(([label]) => label !== "Paid leaves remaining"),
+  ));
+  const balanceFields = document.createElement("div");
+  balanceFields.className = "employee-balance-field";
+  appendEmployeeEditField(
+    balanceFields,
+    workbook,
+    "Paid leaves remaining",
+    employee.leaveBalance,
+    employee.cellLocations.leaveBalance,
+  );
+  const halfDayHelp = document.createElement("p");
+  halfDayHelp.className = "preview-status";
+  halfDayHelp.textContent = "An Approved half day deducts 0.5 from the paid leave balance when you save.";
+  summary.append(balanceFields, halfDayHelp);
+  container.append(summary);
+
+  const daily = createPreviewSection("Edit daily attendance", "employee-table-section");
+  const table = document.createElement("table");
+  table.className = "employee-data-table employee-edit-attendance-table";
+  table.setAttribute("aria-label", "Edit daily attendance");
+  const head = document.createElement("thead");
+  const headerRow = document.createElement("tr");
+  for (const header of ["Date", "Weekday", "Check-in", "Check-out", "Status"]) {
+    const headerCell = document.createElement("th");
+    headerCell.scope = "col";
+    headerCell.textContent = header;
+    headerRow.append(headerCell);
+  }
+  head.append(headerRow);
+  const dayStatusInputs = [];
+  const body = document.createElement("tbody");
+  employee.dailyAttendance.forEach((day, index) => {
+    const row = document.createElement("tr");
+    const dateCell = document.createElement("td");
+    dateCell.textContent = day.date || "—";
+    const weekdayCell = document.createElement("td");
+    weekdayCell.textContent = day.weekday || "—";
+    row.append(dateCell, weekdayCell);
+    const location = employee.cellLocations.daily[index];
+    appendEmployeeAttendanceInput(
+      row,
+      workbook,
+      day.checkIn,
+      { row: location.checkInRow, column: location.column },
+      `${day.date} check-in`,
+    );
+    appendEmployeeAttendanceInput(
+      row,
+      workbook,
+      day.checkOut,
+      { row: location.checkOutRow, column: location.column },
+      `${day.date} check-out`,
+    );
+    const statusInput = appendEmployeeStatusSelect(
+      row,
+      workbook,
+      day.status,
+      { row: location.statusRow, column: location.column },
+      `${day.date} status`,
+    );
+    dayStatusInputs.push({ weekday: day.weekday, input: statusInput });
+    body.append(row);
+  });
+  table.append(head, body);
+  appendWeekdayOffControls(daily, employee, dayStatusInputs);
+  daily.append(table);
+  container.append(daily);
+}
+
+function renderActiveEmployeePreview() {
+  if (!activeEmployeePreview) return;
+  const employee = activeEmployeePreview.employees[activeEmployeePreview.index];
+  const { editing } = activeEmployeePreview;
+  activeEmployeePreview.employeeSelect.disabled = editing;
+  activeEmployeePreview.formatToggle.hidden = editing;
+  activeEmployeePreview.editButton.textContent = editing ? "Cancel edit" : "Edit employee";
+  elements.saveWorkbookEdit.hidden = !editing;
+  activeEmployeePreview.employeeSelect.setAttribute(
+    "aria-label",
+    `Select employee, ${activeEmployeePreview.employees.length} employees`,
+  );
+  activeEmployeePreview.infographicButton.setAttribute(
+    "aria-pressed",
+    String(activeEmployeePreview.format === "infographic"),
+  );
+  activeEmployeePreview.tableButton.setAttribute(
+    "aria-pressed",
+    String(activeEmployeePreview.format === "table"),
+  );
+  activeEmployeePreview.body.replaceChildren();
+  if (editing) {
+    renderEmployeeEditForm(activeEmployeePreview.body, employee, activeEmployeePreview.workbook);
+  } else if (activeEmployeePreview.format === "table") {
+    renderEmployeeTable(activeEmployeePreview.body, employee);
+  } else {
+    renderEmployeeInfographic(activeEmployeePreview.body, employee);
+  }
+}
+
+async function previewHrEmployees(id, filename, button) {
+  button.disabled = true;
+  activeEmployeePreview = null;
+  elements.saveWorkbookEdit.hidden = true;
+  elements.workbookPreviewHeading.textContent = "EMPLOYEE ATTENDANCE";
+  elements.workbookPreviewTitle.textContent = filename;
+  elements.workbookPreviewStatus.className = "preview-status";
+  elements.workbookPreviewStatus.textContent = "Loading employee attendance…";
+  elements.workbookPreviewContent.replaceChildren();
+  elements.workbookPreviewDialog.showModal();
+
+  try {
+    const workbook = await loadHrWorkbook(id);
+    const employees = extractDetailedReportEmployees(workbook);
+    if (employees.length === 0) throw new Error("No employee attendance records were found in this report.");
+
+    const toolbar = document.createElement("div");
+    toolbar.className = "employee-preview-toolbar";
+    const employeeLabel = document.createElement("label");
+    employeeLabel.className = "employee-preview-select-label";
+    employeeLabel.textContent = "Employee";
+    const employeeSelect = document.createElement("select");
+    employeeSelect.className = "employee-preview-select";
+    employees.forEach((employee, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      option.textContent = employee.personId
+        ? `${employee.name} · ${employee.personId}`
+        : employee.name;
+      employeeSelect.append(option);
+    });
+    employeeLabel.append(employeeSelect);
+
+    const formatToggle = document.createElement("div");
+    formatToggle.className = "employee-preview-format";
+    formatToggle.setAttribute("role", "group");
+    formatToggle.setAttribute("aria-label", "Employee preview format");
+    const infographicButton = document.createElement("button");
+    infographicButton.className = "employee-preview-mode-button";
+    infographicButton.type = "button";
+    infographicButton.textContent = "Infographic";
+    const tableButton = document.createElement("button");
+    tableButton.className = "employee-preview-mode-button";
+    tableButton.type = "button";
+    tableButton.textContent = "Table";
+    formatToggle.append(infographicButton, tableButton);
+    const editButton = document.createElement("button");
+    editButton.className = "employee-edit-button";
+    editButton.type = "button";
+    editButton.textContent = "Edit employee";
+
+    const body = document.createElement("div");
+    body.className = "employee-preview-body";
+    elements.workbookPreviewContent.replaceChildren(toolbar);
+    toolbar.append(employeeLabel, formatToggle, editButton);
+    elements.workbookPreviewContent.append(body);
+    activeEmployeePreview = {
+      id,
+      filename,
+      workbook,
+      employees,
+      index: 0,
+      format: "infographic",
+      editing: false,
+      employeeSelect,
+      formatToggle,
+      infographicButton,
+      tableButton,
+      editButton,
+      body,
+    };
+    employeeSelect.addEventListener("change", () => {
+      activeEmployeePreview.index = Number(employeeSelect.value);
+      renderActiveEmployeePreview();
+    });
+    infographicButton.addEventListener("click", () => {
+      activeEmployeePreview.format = "infographic";
+      renderActiveEmployeePreview();
+    });
+    tableButton.addEventListener("click", () => {
+      activeEmployeePreview.format = "table";
+      renderActiveEmployeePreview();
+    });
+    editButton.addEventListener("click", () => {
+      if (!activeEmployeePreview) return;
+      activeEmployeePreview.editing = !activeEmployeePreview.editing;
+      elements.workbookPreviewStatus.textContent = activeEmployeePreview.editing
+        ? "Edit the employee details or daily records, then save to recalculate attendance totals."
+        : "Employee changes were not applied. Preview is unchanged.";
+      renderActiveEmployeePreview();
+    });
+    elements.workbookPreviewStatus.textContent =
+      `${employees.length} employees found. Choose an employee and display format.`;
+    renderActiveEmployeePreview();
+  } catch (error) {
+    activeEmployeePreview = null;
+    elements.workbookPreviewStatus.classList.add("message-error");
+    elements.workbookPreviewStatus.textContent =
+      error instanceof Error ? error.message : "Employee attendance could not be loaded.";
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function editedExcelTime(value, address) {
+  const match = value.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i);
+  if (!match) throw new Error(`Enter a valid time in cell ${address}.`);
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const seconds = Number(match[3] ?? 0);
+  const meridiem = match[4]?.toLowerCase();
+  if (minutes > 59 || seconds > 59) throw new Error(`Enter a valid time in cell ${address}.`);
+  if (meridiem) {
+    if (hours < 1 || hours > 12) throw new Error(`Enter a valid time in cell ${address}.`);
+    hours = (hours % 12) + (meridiem === "pm" ? 12 : 0);
+  } else if (hours > 23) {
+    throw new Error(`Enter a valid time in cell ${address}.`);
+  }
+  return (hours * 3600 + minutes * 60 + seconds) / 86400;
+}
+
+function editedCellValue(originalValue, text, address, numberFormat = "") {
+  const value = text.trim();
+  if (!value) return null;
+  if (typeof originalValue === "number") {
+    if (originalValue >= 0 && originalValue < 1 && /h/i.test(numberFormat)) {
+      return editedExcelTime(value, address);
+    }
+    if (originalValue >= 1 && /[dyh]/i.test(numberFormat)) {
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) throw new Error(`Enter a valid date and time in cell ${address}.`);
+      return (date.getTime() - Date.UTC(1899, 11, 30)) / 86400000;
+    }
+    const number = Number(value.replace(/,/g, ""));
+    if (!Number.isFinite(number)) throw new Error(`Enter a valid number in cell ${address}.`);
+    return number;
+  }
+  if (originalValue instanceof Date) {
+    if (excelClockDateSeconds(originalValue) !== null) return editedExcelTime(value, address);
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) throw new Error(`Enter a valid date in cell ${address}.`);
+    return date;
+  }
+  return value;
+}
+
+async function saveWorkbookEdits() {
+  if (!activeEmployeePreview?.editing || !csrfToken) return;
+  elements.saveWorkbookEdit.disabled = true;
+  elements.workbookPreviewStatus.className = "preview-status";
+  elements.workbookPreviewStatus.textContent =
+    "Checking annual paid-leave limits, recalculating totals, and saving…";
+  try {
+    const { workbook, id: workbookId } = activeEmployeePreview;
+    const before = extractDetailedReportEmployees(workbook);
+    const cells = elements.workbookPreviewContent.querySelectorAll("[data-row][data-column]");
+    for (const cell of cells) {
+      const text = cell instanceof HTMLInputElement || cell instanceof HTMLSelectElement
+        ? cell.value
+        : cell.textContent ?? "";
+      if (text === cell.dataset.originalText) continue;
+      const row = Number(cell.dataset.row);
+      const column = Number(cell.dataset.column);
+      const workbookCell = workbook.worksheets[0].getCell(row, column);
+      const editedValue = editedCellValue(workbookCell.value, text, workbookCell.address, workbookCell.numFmt);
+      workbookCell.value = editedValue;
+      if (cell.dataset.mirrorRow && cell.dataset.mirrorColumn) {
+        const mirrorCell = workbook.worksheets[0].getCell(
+          Number(cell.dataset.mirrorRow),
+          Number(cell.dataset.mirrorColumn),
+        );
+        mirrorCell.value = editedCellValue(mirrorCell.value, text, mirrorCell.address, mirrorCell.numFmt);
+      }
+    }
+    recalculateWorkingDayTotals(workbook);
+    const { current, earlier } = await validateAnnualPaidLeaveLimits(workbook, workbookId);
+    for (const { employee, remaining } of approvedHalfDayBalanceUpdates(before, current, earlier)) {
+      const { row, column } = employee.cellLocations.leaveBalance;
+      workbook.worksheets[0].getCell(row, column).value = remaining;
+    }
+    const buffer = await workbook.xlsx.writeBuffer();
+    await requestJson(`/api/hr/workbooks/${encodeURIComponent(workbookId)}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "X-CSRF-Token": csrfToken,
+      },
+      body: new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+    });
+    const title = elements.workbookPreviewTitle.textContent;
+    activeEmployeePreview = null;
+    elements.workbookPreviewDialog.close();
+    await refreshHrWorkbookList();
+    if (elements.hrWorkbooksError.hidden) setMessage(elements.hrWorkbooksSuccess, `${title} was updated.`);
+  } catch (error) {
+    elements.workbookPreviewStatus.classList.add("message-error");
+    elements.workbookPreviewStatus.textContent =
+      error instanceof Error ? error.message : "The report edits could not be saved.";
+  } finally {
+    elements.saveWorkbookEdit.disabled = false;
+  }
+}
+
+async function validateAnnualPaidLeaveLimits(workbook, workbookId) {
+  const records = await requestJson("/api/hr/workbooks");
+  const currentRecord = records.find((record) => record.id === workbookId);
+  if (!currentRecord || currentRecord.kind !== "detailed") {
+    throw new Error("The detailed report could not be identified for annual paid-leave validation.");
+  }
+
+  const financialYearStart = getFinancialYearStartYear(currentRecord.reportMonth);
+  const firstFinancialMonth = `${financialYearStart}-04`;
+  const lastFinancialMonth = `${financialYearStart + 1}-03`;
+  const reportsByMonth = new Map();
+  for (const record of records) {
+    if (
+      record.kind !== "detailed" ||
+      !/^\d{4}-(0[1-9]|1[0-2])$/.test(record.reportMonth) ||
+      record.reportMonth === currentRecord.reportMonth ||
+      record.reportMonth < firstFinancialMonth ||
+      record.reportMonth > lastFinancialMonth
+    ) {
+      continue;
+    }
+    const previous = reportsByMonth.get(record.reportMonth);
+    const recordUpdatedAt = record.updatedAt || record.createdAt;
+    const previousUpdatedAt = previous ? previous.updatedAt || previous.createdAt : "";
+    if (!previous || recordUpdatedAt > previousUpdatedAt) {
+      reportsByMonth.set(record.reportMonth, record);
+    }
+  }
+
+  const historicalReports = await Promise.all([...reportsByMonth.values()].map(async (record) => ({
+    month: record.reportMonth,
+    employees: extractDetailedReportEmployees(await loadHrWorkbook(record.id)),
+  })));
+  const current = extractDetailedReportEmployees(workbook);
+  const violations = findAnnualPaidLeaveViolations(current, historicalReports.flatMap((report) => report.employees));
+  if (violations.length === 0) {
+    const earlier = historicalReports.filter((report) => report.month < currentRecord.reportMonth)
+      .flatMap((report) => report.employees);
+    return { current, earlier };
+  }
+
+  const yearLabel = `${financialYearStart}-${financialYearStart + 1}`;
+  const details = violations
+    .map(({ employeeName, category, code, used, limit }) =>
+      `${employeeName}: ${category} (${code}) ${used}/${limit}`,
+    )
+    .join("; ");
+  throw new Error(
+    `Annual paid-leave limits exceeded for FY ${yearLabel}: ${details}. Correct the status codes before saving.`,
+  );
+}
+
+function downloadWorkbook(blob, filename) {
+  const downloadUrl = URL.createObjectURL(blob);
+  const downloadLink = document.createElement("a");
+  downloadLink.href = downloadUrl;
+  downloadLink.download = filename;
+  document.body.append(downloadLink);
+  downloadLink.click();
+  downloadLink.remove();
+  setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+}
+
+async function createSimplifiedReport(record, button) {
+  button.disabled = true;
+  elements.hrWorkbooksError.hidden = true;
+  elements.hrWorkbooksSuccess.hidden = true;
+  try {
+    const detailedWorkbook = await loadHrWorkbook(record.id);
+    const employees = extractDetailedReportEmployees(detailedWorkbook);
+    const templateResponse = await fetch("/simplified-report-template.xlsx");
+    if (!templateResponse.ok) {
+      throw new Error("The simplified-report template could not be loaded. Refresh the page and try again.");
+    }
+    const ExcelJS = await getExcelJS();
+    const templateWorkbook = new ExcelJS.Workbook();
+    await templateWorkbook.xlsx.load(await templateResponse.arrayBuffer());
+    const outputWorkbook = fillSimplifiedReportTemplate(templateWorkbook, employees);
+    const buffer = await outputWorkbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const savedWorkbook = await requestJson(`/api/hr/workbooks/${encodeURIComponent(record.id)}/simplified`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "X-CSRF-Token": csrfToken ?? "",
+        "X-Employee-Count": String(employees.length),
+      },
+      body: blob,
+    });
+    downloadWorkbook(blob, savedWorkbook.filename);
+    await refreshHrWorkbookList();
+    if (elements.hrWorkbooksError.hidden) {
+      setMessage(elements.hrWorkbooksSuccess, `${savedWorkbook.filename} was created as a separate draft.`);
+    }
+  } catch (error) {
+    setMessage(elements.hrWorkbooksError, error instanceof Error ? error.message : "The simplified report could not be created.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function setWfhSyncStatus(text, isError = false) {
+  const status = document.querySelector("#wfh-sync-status");
+  status.textContent = text;
+  status.classList.toggle("message-error", isError);
+}
+
+function renderWfhSyncPreview() {
+  const container = document.querySelector("#wfh-sync-proposals");
+  const active = activeWfhSync;
+  container.replaceChildren();
+  for (const [index, proposal] of active.preview.entries()) {
+    const item = document.createElement("article");
+    item.className = `wfh-sync-proposal${proposal.conflict ? " is-conflict" : ""}`;
+    const label = document.createElement("label");
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = !proposal.conflict;
+    checkbox.disabled = Boolean(proposal.conflict);
+    checkbox.dataset.proposalIndex = String(index);
+    const title = document.createElement("span");
+    title.textContent = `${proposal.employeeName ?? proposal.employee?.name ?? proposal.personId} · ${proposal.personId} · ${proposal.attendanceDate}`;
+    label.append(checkbox, title);
+    const details = document.createElement("p");
+    details.textContent = proposal.conflict
+      ? `Conflict: ${proposal.conflict}`
+      : `${proposal.needsTimeFormat ? "Format existing Excel times. " : proposal.alreadySynced ? "Already synchronized; no changes needed. " : "Proposed status: WFH. "}${proposal.record.checkInAt ? `Check-in: ${proposal.record.checkInAt}. ` : ""}Check-out: ${proposal.record.checkOutAt ?? "pending; will remain blank"}. ${proposal.cameraRemark}`;
+    item.append(label, details);
+    container.append(item);
+  }
+  container.hidden = false;
+  document.querySelector("#wfh-sync-apply").hidden = false;
+  updateWfhSyncApplyLabel();
+}
+
+function updateWfhSyncApplyLabel() {
+  const count = document.querySelectorAll("#wfh-sync-proposals input[type=checkbox]:checked").length;
+  document.querySelector("#wfh-sync-apply").textContent = `Apply approved WFH records (${count})`;
+  document.querySelector("#wfh-sync-apply").disabled = count === 0;
+}
+
+async function fetchMeetAttendanceForWorkbook(employees, reportMonth) {
+  const range = meetRangeForWfhWorkbook(employees, reportMonth);
+  if (!range) return "The workbook has no dated attendance rows to look up in Google Meet.";
+  let saved = 0;
+  try {
+    const { previewId, rows } = await requestJson("/api/hr/wfh/meet-preview", postOptionsForMain({
+      fromDate: range.fromDate, toDate: range.toDate, sample: false,
+    }));
+    const rowIds = rows.filter((row) => !row.blockedReason &&
+      range.employeeDays.has(JSON.stringify([row.personId, row.attendanceDate]))).map((row) => row.approvalId);
+    for (let start = 0; start < rowIds.length; start += 1000) {
+      const result = await requestJson("/api/hr/wfh/meet-approve", postOptionsForMain({
+        previewId, rowIds: rowIds.slice(start, start + 1000),
+      }));
+      saved += result.saved.length;
+    }
+    return `Google Meet checked ${range.fromDate} to ${range.toDate}. ${saved} new attendance record(s) saved to Daymark.`;
+  } catch (error) {
+    return `Could not finish fetching Google Meet attendance: ${error.message} The preview uses attendance already saved in Daymark.`;
+  }
+}
+
+async function openWfhSync(record, button) {
+  if (record.kind === "simplified" || record.status !== "draft") {
+    setMessage(elements.hrWorkbooksError, "Only an HR-owned detailed draft can be synchronized.");
+    return;
+  }
+  button.disabled = true;
+  try {
+    const workbook = await loadHrWorkbook(record.id);
+    const employees = extractDetailedReportEmployees(workbook);
+    const meetSummary = await fetchMeetAttendanceForWorkbook(employees, record.reportMonth);
+    const wfhData = await requestJson("/api/hr/wfh");
+    activeWfhSync = { record, workbook, employees, wfhData, meetSummary, preview: [] };
+    const employeeList = document.querySelector("#wfh-sync-employee-list");
+    employeeList.replaceChildren();
+    for (const employee of employees) {
+      const label = document.createElement("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = true;
+      checkbox.value = employee.personId;
+      const name = document.createElement("span");
+      name.textContent = `${employee.name} (${employee.personId})`;
+      label.append(checkbox, name);
+      employeeList.append(label);
+    }
+    document.querySelector("#wfh-sync-proposals").replaceChildren();
+    document.querySelector("#wfh-sync-proposals").hidden = true;
+    document.querySelector("#wfh-sync-apply").hidden = true;
+    document.querySelector("#wfh-sync-preview").disabled = false;
+    document.querySelector("#wfh-sync-apply").disabled = true;
+    document.querySelector("#wfh-sync-dialog").showModal();
+    await previewWfhSync();
+  } catch (error) {
+    setMessage(elements.hrWorkbooksError, error instanceof Error ? error.message : "The WFH synchronization preview could not be opened.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function previewWfhSync() {
+  if (!activeWfhSync) return;
+  const selectedPersonIds = new Set(
+    [...document.querySelectorAll("#wfh-sync-employee-list input:checked")].map((input) => input.value),
+  );
+  if (selectedPersonIds.size === 0) {
+    setWfhSyncStatus("Select at least one employee.", true);
+    return;
+  }
+  try {
+    activeWfhSync.preview = previewWfhWorkbookSync(
+      activeWfhSync.workbook,
+      activeWfhSync.wfhData.attendance,
+      {
+        reportMonth: activeWfhSync.record.reportMonth,
+        selectedPersonIds,
+        timeZone: activeWfhSync.wfhData.settings.timeZone,
+        cameraOffByDay: activeWfhSync.wfhData.cameraOffByDay,
+        mappings: activeWfhSync.wfhData.mappings,
+      },
+    );
+    if (activeWfhSync.preview.length === 0) {
+      setWfhSyncStatus(activeWfhSync.meetSummary + " No WFH attendance records match the selected employees and report month.");
+      document.querySelector("#wfh-sync-proposals").replaceChildren();
+      document.querySelector("#wfh-sync-proposals").hidden = true;
+      document.querySelector("#wfh-sync-apply").hidden = true;
+      return;
+    }
+    renderWfhSyncPreview();
+    const conflicts = activeWfhSync.preview.filter((proposal) => proposal.conflict).length;
+    setWfhSyncStatus(`${activeWfhSync.meetSummary} Previewed ${activeWfhSync.preview.length} matching record(s); ${conflicts} conflict(s) require separate HR review. No workbook changes have been applied.`);
+  } catch (error) {
+    setWfhSyncStatus(error instanceof Error ? error.message : "The proposed changes could not be calculated.", true);
+  }
+}
+
+async function applyWfhSync() {
+  if (!activeWfhSync) return;
+  const approvedKeys = new Set(
+    [...document.querySelectorAll("#wfh-sync-proposals input[type=checkbox]:checked")]
+      .map((input) => {
+        const proposal = activeWfhSync.preview[Number(input.dataset.proposalIndex)];
+        return `${proposal.personId}\u0000${proposal.attendanceDate}`;
+      }),
+  );
+  if (approvedKeys.size === 0) {
+    setWfhSyncStatus("Approve at least one conflict-free proposal.", true);
+    return;
+  }
+  const applyButton = document.querySelector("#wfh-sync-apply");
+  applyButton.disabled = true;
+  setWfhSyncStatus("Applying approved records, recalculating canonical attendance totals, and saving the detailed draft…");
+  const startedAt = new Date().toISOString();
+  try {
+    const summary = applyWfhWorkbookSync(activeWfhSync.workbook, activeWfhSync.preview, approvedKeys);
+    if (summary.applied > 0 || summary.formatted > 0) {
+      await validateAnnualPaidLeaveLimits(activeWfhSync.workbook, activeWfhSync.record.id);
+      const buffer = await activeWfhSync.workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      await requestJson(`/api/hr/workbooks/${encodeURIComponent(activeWfhSync.record.id)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "X-CSRF-Token": csrfToken ?? "",
+        },
+        body: blob,
+      });
+      downloadWorkbook(blob, activeWfhSync.record.filename);
+    }
+    try {
+      await requestJson("/api/hr/wfh/sync-history", postOptionsForMain({
+        startedAt,
+        completedAt: new Date().toISOString(),
+        status: "COMPLETED",
+        recordsProcessed: summary.applied,
+      }));
+    } catch (error) {
+      setWfhSyncStatus(`Workbook update completed (${summary.applied} applied, ${summary.formatted} reformatted, ${summary.alreadySynced} already current), but sync history could not be recorded: ${error.message}`, true);
+      return;
+    }
+    document.querySelector("#wfh-sync-dialog").close();
+    activeWfhSync = null;
+    await refreshHrWorkbookList();
+    setMessage(
+      elements.hrWorkbooksSuccess,
+      `${summary.applied} WFH record(s) applied; ${summary.formatted} reformatted; ${summary.alreadySynced} already current; ${summary.conflicts.length} conflict(s) left unchanged.`,
+    );
+  } catch (error) {
+    setWfhSyncStatus(error instanceof Error ? error.message : "WFH synchronization could not be saved.", true);
+  } finally {
+    applyButton.disabled = false;
+  }
+}
+
+function postOptionsForMain(payload) {
+  return {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken ?? "",
+    },
+    body: JSON.stringify(payload),
+  };
+}
+
+async function deleteHrWorkbook(id, filename, button) {
+  const confirmed = window.confirm(
+    `Delete ${filename}? This permanently removes it from HR storage and, if published, the admin's report list.`,
+  );
+  if (!confirmed) return;
+
+  button.disabled = true;
+  elements.hrWorkbooksError.hidden = true;
+  elements.hrWorkbooksSuccess.hidden = true;
+  try {
+    await requestJson(`/api/hr/workbooks/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { "X-CSRF-Token": csrfToken ?? "" },
+    });
+    await refreshHrWorkbookList();
+    if (elements.hrWorkbooksError.hidden) {
+      setMessage(elements.hrWorkbooksSuccess, `${filename} was deleted.`);
+    }
+  } catch (error) {
+    setMessage(elements.hrWorkbooksError, error instanceof Error ? error.message : "The report could not be deleted.");
+    button.disabled = false;
+  }
+}
+
+async function initialize() {
+  try {
+    const session = await requestJson("/api/session");
+    if (session.authenticated) await showDashboard(session);
+    else showLogin(session.setupRequired);
+  } catch (error) {
+    showLogin(false);
+    setMessage(elements.loginError, error instanceof Error ? error.message : "The sign-in service is unavailable.");
+  }
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  elements.loginError.hidden = true;
+  elements.setupNote.hidden = true;
+  elements.loginButton.disabled = true;
+  elements.loginButton.querySelector("span").textContent = "Signing in…";
+
+  try {
+    const session = await requestJson("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: elements.username.value,
+        password: elements.password.value,
+        rememberMe: elements.rememberMe.checked,
+      }),
+    });
+    elements.password.value = "";
+    await showDashboard(session);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Sign-in failed.";
+    setMessage(elements.loginError, message);
+    elements.setupNote.hidden = !message.includes("not been set up");
+  } finally {
+    elements.loginButton.disabled = false;
+    elements.loginButton.querySelector("span").textContent = "Sign in";
+  }
+}
+
+async function signOut() {
+  elements.logoutButton.disabled = true;
+  try {
+    await requestJson("/api/logout", {
+      method: "POST",
+      headers: { "X-CSRF-Token": csrfToken ?? "" },
+    });
+    elements.loginForm.reset();
+    showLogin(false);
+    elements.loginError.hidden = true;
+    clearUploadMessages();
+    elements.adminError.hidden = true;
+    resetSelection();
+  } catch (error) {
+    const target = elements.adminView.hidden ? elements.errorMessage : elements.adminError;
+    setMessage(target, error instanceof Error ? error.message : "Sign out failed. Try again.");
+  } finally {
+    elements.logoutButton.disabled = false;
+  }
+}
+
+function resetSelection() {
+  selectedFile = null;
+  attendanceData = null;
+  selectedEmployeeIds = new Set();
+  employeeSchedules = new Map();
+  elements.rawInput.value = "";
+  elements.fileSummary.hidden = true;
+  elements.employeeSelection.hidden = true;
+  elements.editEmployeeSelection.hidden = true;
+  elements.employeeList.replaceChildren();
+  elements.employeeSearch.value = "";
+  elements.employeeSelectAll.checked = false;
+  elements.employeeSelectAll.indeterminate = false;
+  setEmployeeScheduleStatus("");
+  elements.generateButton.disabled = true;
+  elements.dropZone.classList.remove("has-file");
+  setDefaultDropText();
+  clearUploadMessages();
+}
+
+function employeeSelectionKey(employee) {
+  return String(employee.personId ?? employee.metadata?.personId ?? "").trim();
+}
+
+function employeeSelectionLabel(employee) {
+  const name = String(employee.metadata?.name ?? "").trim();
+  const personId = employeeSelectionKey(employee);
+  return name ? `${name} (${personId})` : personId;
+}
+
+function updateEmployeeSelectionControls() {
+  const total = attendanceData?.employees.length ?? 0;
+  const selectedCount = selectedEmployeeIds.size;
+  elements.employeeSelectionCount.textContent = `${selectedCount} selected`;
+  elements.employeeSelectAll.checked = total > 0 && selectedCount === total;
+  elements.employeeSelectAll.indeterminate = selectedCount > 0 && selectedCount < total;
+  elements.generateButton.disabled = selectedCount === 0;
+  elements.generateButton.querySelector("span").textContent =
+    selectedCount === total ? "Generate workbook" : `Generate workbook (${selectedCount})`;
+}
+
+function setEmployeeScheduleStatus(message, isError = false) {
+  elements.employeeScheduleStatus.textContent = message;
+  elements.employeeScheduleStatus.hidden = !message;
+  elements.employeeScheduleStatus.classList.toggle("is-error", isError);
+}
+
+function saveEmployeeSchedule(personId, schedule) {
+  const snapshot = {
+    fixedCheckIn: schedule.fixedCheckIn,
+    weekOffDays: [...schedule.weekOffDays],
+  };
+  const previous = employeeScheduleSaveQueues.get(personId) ?? Promise.resolve();
+  const next = previous.catch(() => {}).then(() => requestJson("/api/hr/employee-schedules", {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken ?? "",
+    },
+    body: JSON.stringify({ personId, ...snapshot }),
+  }));
+  employeeScheduleSaveQueues.set(personId, next);
+  next.then(
+    () => {
+      if (employeeScheduleSaveQueues.get(personId) === next) employeeScheduleSaveQueues.delete(personId);
+    },
+    () => {
+      if (employeeScheduleSaveQueues.get(personId) === next) employeeScheduleSaveQueues.delete(personId);
+    },
+  );
+  return next;
+}
+
+function renderEmployeeSelection() {
+  if (!attendanceData) return;
+  const search = elements.employeeSearch.value.trim().toLowerCase();
+  const visibleEmployees = attendanceData.employees.filter((employee) => {
+    if (!search) return true;
+    return employeeSelectionLabel(employee).toLowerCase().includes(search);
+  });
+
+  const fragment = document.createDocumentFragment();
+  visibleEmployees.forEach((employee) => {
+    const key = employeeSelectionKey(employee);
+    const schedule = employeeSchedules.get(key) ?? { fixedCheckIn: "10:00", weekOffDays: [] };
+    const card = document.createElement("div");
+    card.className = "employee-option-card";
+
+    const selectionRow = document.createElement("label");
+    selectionRow.className = "employee-option";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = key;
+    checkbox.checked = selectedEmployeeIds.has(key);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) selectedEmployeeIds.add(key);
+      else selectedEmployeeIds.delete(key);
+      updateEmployeeSelectionControls();
+    });
+    const text = document.createElement("span");
+    text.textContent = employeeSelectionLabel(employee);
+    selectionRow.append(checkbox, text);
+
+    const shiftRow = document.createElement("label");
+    shiftRow.className = "employee-shift-row";
+    const shiftLabel = document.createElement("span");
+    shiftLabel.className = "visually-hidden";
+    shiftLabel.textContent = "Shift check-in";
+    const shiftInput = document.createElement("input");
+    shiftInput.type = "time";
+    shiftInput.value = schedule.fixedCheckIn;
+    shiftInput.addEventListener("change", () => {
+      schedule.fixedCheckIn = shiftInput.value || "10:00";
+      employeeSchedules.set(key, schedule);
+      setEmployeeScheduleStatus(`Saving ${employeeSelectionLabel(employee)}'s schedule…`);
+      saveEmployeeSchedule(key, schedule).then(
+        () => setEmployeeScheduleStatus(`${employeeSelectionLabel(employee)}'s schedule is saved for future months.`),
+        (error) => setEmployeeScheduleStatus(
+          error instanceof Error ? error.message : "The employee schedule could not be saved.",
+          true,
+        ),
+      );
+    });
+    shiftRow.append(shiftLabel, shiftInput);
+
+    const weekOffRow = document.createElement("div");
+    weekOffRow.className = "employee-weekoffs";
+    const weekOffLabel = document.createElement("span");
+    weekOffLabel.className = "visually-hidden";
+    weekOffLabel.textContent = "Week off";
+    weekOffRow.append(weekOffLabel);
+
+    [
+      ["1", "Mon"], ["2", "Tue"], ["3", "Wed"], ["4", "Thu"],
+      ["5", "Fri"], ["6", "Sat"], ["0", "Sun"],
+    ].forEach(([day, label]) => {
+      const dayLabel = document.createElement("label");
+      dayLabel.className = "employee-weekoff-day";
+      const dayCheckbox = document.createElement("input");
+      dayCheckbox.type = "checkbox";
+      dayCheckbox.checked = schedule.weekOffDays.includes(day);
+      dayCheckbox.addEventListener("change", () => {
+        const weekOffDays = new Set(schedule.weekOffDays);
+        if (dayCheckbox.checked) weekOffDays.add(day);
+        else weekOffDays.delete(day);
+        schedule.weekOffDays = [...weekOffDays];
+        employeeSchedules.set(key, schedule);
+        setEmployeeScheduleStatus(`Saving ${employeeSelectionLabel(employee)}'s schedule…`);
+        saveEmployeeSchedule(key, schedule).then(
+          () => setEmployeeScheduleStatus(`${employeeSelectionLabel(employee)}'s schedule is saved for future months.`),
+          (error) => setEmployeeScheduleStatus(
+            error instanceof Error ? error.message : "The employee schedule could not be saved.",
+            true,
+          ),
+        );
+      });
+      dayLabel.append(dayCheckbox, document.createTextNode(label));
+      weekOffRow.append(dayLabel);
+    });
+
+    card.append(selectionRow, shiftRow, weekOffRow);
+    fragment.append(card);
+  });
+  elements.employeeList.replaceChildren(fragment);
+  updateEmployeeSelectionControls();
+}
+
+async function loadSource(file) {
+  resetSelection();
+  if (!file) return;
+  if (!file.name.toLowerCase().endsWith(".xlsx")) {
+    setMessage(elements.errorMessage, "Please choose an Excel workbook in .xlsx format.");
+    return;
+  }
+  selectedFile = file;
+  elements.dropZone.classList.add("is-loading");
+  elements.dropZone.querySelector(".drop-primary").textContent = "Reading your workbook…";
+
+  try {
+    const ExcelJS = await getExcelJS();
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(await file.arrayBuffer());
+    const parsedAttendanceData = extractAttendanceData(workbook);
+    let savedSchedules;
+    try {
+      const [schedules, retiredIds] = await Promise.all([
+        requestJson("/api/hr/employee-schedules"),
+        requestJson("/api/hr/retired-employee-ids"),
+      ]);
+      savedSchedules = schedules;
+      const retired = new Set(retiredIds);
+      parsedAttendanceData.employees = parsedAttendanceData.employees.filter((employee) => !retired.has(employeeSelectionKey(employee)));
+    } catch (error) {
+      throw new Error(
+        `Could not load saved employee schedules: ${error instanceof Error ? error.message : "Please try again."}`,
+      );
+    }
+    if (!parsedAttendanceData.employees.length) throw new Error("The workbook has no current employees to include.");
+    attendanceData = parsedAttendanceData;
+    selectedEmployeeIds = new Set(attendanceData.employees.map(employeeSelectionKey).filter(Boolean));
+    employeeSchedules = new Map(
+      attendanceData.employees.map((employee) => [
+        employeeSelectionKey(employee),
+        savedSchedules[employeeSelectionKey(employee)] ?? { fixedCheckIn: "10:00", weekOffDays: [] },
+      ]),
+    );
+    setEmployeeScheduleStatus("");
+    elements.fileName.textContent = file.name;
+    elements.fileDetails.textContent =
+      `${attendanceData.employees.length} employees · ${attendanceData.days.length} days · ${attendanceData.period.fileMonth}`;
+    elements.fileSummary.hidden = false;
+    elements.employeeSelection.hidden = false;
+    elements.employeeSearch.value = "";
+    renderEmployeeSelection();
+    updateEmployeeSelectionControls();
+    elements.dropZone.classList.add("has-file");
+    elements.dropZone.querySelector(".drop-primary").textContent = "Workbook ready";
+    elements.dropZone.querySelector(".drop-secondary").textContent = "Select another file to replace it";
+    setMessage(elements.successMessage, "Attendance records found and checked. Your template is ready to generate.");
+  } catch (error) {
+    selectedFile = null;
+    attendanceData = null;
+    setDefaultDropText();
+    setMessage(elements.errorMessage, error instanceof Error ? error.message : "The workbook could not be read.");
+  } finally {
+    elements.dropZone.classList.remove("is-loading");
+  }
+}
+
+async function generateWorkbook() {
+  if (!selectedFile || !attendanceData) {
+    setMessage(elements.errorMessage, "Choose a valid raw attendance workbook before generating the output.");
+    return;
+  }
+  if (!csrfToken) {
+    setMessage(elements.errorMessage, "Your session has expired. Sign in again before generating the workbook.");
+    return;
+  }
+
+  clearUploadMessages();
+  const selectedEmployees = attendanceData.employees.filter((employee) =>
+    selectedEmployeeIds.has(employeeSelectionKey(employee)),
+  ).map((employee) => {
+    const schedule = employeeSchedules.get(employeeSelectionKey(employee)) ?? {
+      fixedCheckIn: "10:00",
+      weekOffDays: [],
+    };
+    return {
+      ...employee,
+      fixedCheckIn: schedule.fixedCheckIn,
+      weekOffDays: schedule.weekOffDays,
+    };
+  });
+  if (selectedEmployees.length === 0) {
+    setMessage(elements.errorMessage, "Select at least one employee before generating the workbook.");
+    elements.generateButton.disabled = false;
+    return;
+  }
+  try {
+    await Promise.all(selectedEmployees.map((employee) =>
+      saveEmployeeSchedule(employeeSelectionKey(employee), employeeSchedules.get(employeeSelectionKey(employee))),
+    ));
+  } catch (error) {
+    setMessage(
+      elements.errorMessage,
+      error instanceof Error ? `Employee schedules could not be saved: ${error.message}` : "Employee schedules could not be saved.",
+    );
+    return;
+  }
+  const selectedAttendanceData = {
+    ...attendanceData,
+    employees: selectedEmployees,
+  };
+  elements.generateButton.disabled = true;
+  elements.generateButton.classList.add("is-busy");
+  elements.generateButton.querySelector("span").textContent = "Generating…";
+  try {
+    const response = await fetch("/attendance-template.xlsx");
+    if (!response.ok) throw new Error("The attendance sheet template could not be loaded. Refresh the page and try again.");
+    const ExcelJS = await getExcelJS();
+    const templateWorkbook = new ExcelJS.Workbook();
+    await templateWorkbook.xlsx.load(await response.arrayBuffer());
+    const outputWorkbook = fillAttendanceTemplate(templateWorkbook, selectedAttendanceData);
+    const buffer = await outputWorkbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], {
+      type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    const savedWorkbook = await requestJson("/api/workbooks", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "X-CSRF-Token": csrfToken,
+        "X-Report-Month": selectedAttendanceData.period.fileMonth,
+        "X-Employee-Count": String(selectedAttendanceData.employees.length),
+      },
+      body: blob,
+    });
+
+    downloadWorkbook(blob, savedWorkbook.filename);
+    await Promise.all([refreshHrWorkbookList(), refreshWfhRoster()]);
+    if (savedWorkbook.rosterWarning) setMessage(elements.errorMessage, savedWorkbook.rosterWarning);
+    elements.employeeSelection.hidden = true;
+    elements.editEmployeeSelection.hidden = false;
+    setMessage(
+      elements.successMessage,
+      `Detailed report generated for ${selectedEmployees.length} selected employee${selectedEmployees.length === 1 ? "" : "s"} and saved to your HR-only reports.`,
+    );
+  } catch (error) {
+    setMessage(elements.errorMessage, error instanceof Error ? error.message : "The output workbook could not be generated.");
+  } finally {
+    elements.generateButton.disabled = false;
+    elements.generateButton.classList.remove("is-busy");
+    elements.generateButton.querySelector("span").textContent = "Generate workbook";
+  }
+}
+
+function promptForFile() {
+  elements.rawInput.value = "";
+  elements.rawInput.click();
+}
+
+elements.loginForm.addEventListener("submit", submitLogin);
+elements.logoutButton.addEventListener("click", signOut);
+elements.dropZone.addEventListener("click", promptForFile);
+elements.rawInput.addEventListener("change", (event) => loadSource(event.target.files?.[0]));
+elements.changeFile.addEventListener("click", promptForFile);
+elements.editEmployeeSelection.addEventListener("click", () => {
+  elements.employeeSelection.hidden = false;
+  elements.editEmployeeSelection.hidden = true;
+});
+elements.generateButton.addEventListener("click", generateWorkbook);
+elements.employeeSearch.addEventListener("input", renderEmployeeSelection);
+elements.employeeSelectAll.addEventListener("change", () => {
+  if (!attendanceData) return;
+  if (elements.employeeSelectAll.checked) {
+    selectedEmployeeIds = new Set(attendanceData.employees.map(employeeSelectionKey).filter(Boolean));
+  } else {
+    selectedEmployeeIds.clear();
+  }
+  renderEmployeeSelection();
+});
+elements.employeeClearSelection.addEventListener("click", () => {
+  selectedEmployeeIds.clear();
+  renderEmployeeSelection();
+});
+elements.refreshHrWorkbooks.addEventListener("click", refreshHrWorkbookList);
+elements.refreshWorkbooks.addEventListener("click", refreshWorkbookList);
+elements.saveWorkbookEdit.addEventListener("click", saveWorkbookEdits);
+elements.closeWorkbookPreview.addEventListener("click", () => {
+  activeEmployeePreview = null;
+  elements.saveWorkbookEdit.hidden = true;
+  elements.workbookPreviewDialog.close();
+});
+elements.workbookPreviewDialog.addEventListener("close", () => {
+  activeEmployeePreview = null;
+  elements.saveWorkbookEdit.hidden = true;
+});
+elements.workbookPreviewDialog.addEventListener("click", (event) => {
+  if (event.target === elements.workbookPreviewDialog) {
+    activeEmployeePreview = null;
+    elements.saveWorkbookEdit.hidden = true;
+    elements.workbookPreviewDialog.close();
+  }
+});
+document.querySelector("#wfh-sync-preview").addEventListener("click", previewWfhSync);
+document.querySelector("#wfh-sync-apply").addEventListener("click", applyWfhSync);
+document.querySelector("#wfh-sync-proposals").addEventListener("change", updateWfhSyncApplyLabel);
+document.querySelector("#wfh-sync-close").addEventListener("click", () => {
+  activeWfhSync = null;
+  document.querySelector("#wfh-sync-dialog").close();
+});
+document.querySelector("#wfh-sync-dialog").addEventListener("close", () => {
+  activeWfhSync = null;
+});
+
+elements.dropZone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  elements.dropZone.classList.add("is-dragging");
+});
+elements.dropZone.addEventListener("dragleave", () => elements.dropZone.classList.remove("is-dragging"));
+elements.dropZone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  elements.dropZone.classList.remove("is-dragging");
+  loadSource(event.dataTransfer?.files?.[0]);
+});
+
+initializeTheme();
+initialize();

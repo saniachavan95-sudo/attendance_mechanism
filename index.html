@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Turn a raw attendance workbook into your formatted monthly attendance sheet."
+    />
+    <meta name="theme-color" content="#f5f5fc" />
+    <title>Attendance workbook generator</title>
+    <script type="module" src="/src/main.js"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="Attendance workbook generator home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" fill="none">
+              <rect x="5" y="7" width="22" height="20" rx="5" stroke="currentColor" stroke-width="2" />
+              <path d="M10 5v5M22 5v5M5 13h22" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+              <path d="m11 20 3 3 7-7" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <span>Daymark<span class="brand-dot">.</span></span>
+        </a>
+        <div class="topbar-actions">
+          <div class="topbar-note" id="topbar-note">
+            <span class="privacy-indicator" aria-hidden="true"></span>
+            Private HR + admin workspace
+          </div>
+          <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">
+            <svg class="theme-icon-sun" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.7" />
+              <path d="M12 2.8v2m0 14.4v2M21.2 12h-2M4.8 12h-2m15.7-6.5-1.4 1.4M6.9 17.1l-1.4 1.4m13 0-1.4-1.4M6.9 6.9 5.5 5.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+            <svg class="theme-icon-moon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M20.2 15.1A8.6 8.6 0 0 1 8.9 3.8 8.7 8.7 0 1 0 20.2 15Z" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span id="theme-toggle-label">Dark mode</span>
+          </button>
+          <div id="session-controls" class="session-controls" hidden>
+            <span id="role-badge" class="role-badge"></span>
+            <button id="logout-button" class="text-button" type="button">Sign out</button>
+          </div>
+        </div>
+      </header>
+
+      <main>
+        <section id="login-view" class="login-layout" aria-labelledby="login-title">
+          <div class="login-intro">
+            <p class="eyebrow"><span>DAYMARK</span><span class="eyebrow-divider">/</span><span>PRIVATE WORKSPACE</span></p>
+            <h1>Attendance records,<br /><span>in the right hands.</span></h1>
+            <p class="intro-description">Sign in with your assigned account. HR can generate attendance sheets; the admin can review and download them.</p>
+            <div class="login-security-note">
+              <span class="privacy-indicator" aria-hidden="true"></span>
+              Role-based access for HR and admin
+            </div>
+          </div>
+
+          <div class="panel login-panel">
+            <div class="login-panel-heading">
+              <span class="login-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none">
+                  <path d="M12 3.5 5 6.3v4.8c0 4.2 2.8 7.7 7 9.4 4.2-1.7 7-5.2 7-9.4V6.3l-7-2.8Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                  <path d="M9.5 12h5m-2.5-2.5V14.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                </svg>
+              </span>
+              <p class="step-label">SECURE SIGN IN</p>
+              <h2 id="login-title">Welcome back</h2>
+              <p class="panel-subtitle">Use your Daymark username and password.</p>
+            </div>
+            <form id="login-form" class="login-form">
+              <label for="username">Username</label>
+              <input id="username" name="username" type="text" autocomplete="username" maxlength="32" required />
+              <label for="password">Password</label>
+              <input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required />
+              <label class="remember-option" for="remember-me">
+                <input id="remember-me" name="remember-me" type="checkbox" />
+                <span>Remember me for 30 days on this device</span>
+              </label>
+              <p id="login-error" class="message message-error" role="alert" hidden></p>
+              <p id="setup-note" class="setup-note" hidden>Accounts haven’t been created yet. The server administrator must run <code>npm run setup:users</code> once.</p>
+              <button id="login-button" class="primary-button login-submit" type="submit">
+                <span>Sign in</span>
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M4 10h11m0 0-4-4m4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </form>
+          </div>
+        </section>
+
+        <div id="hr-view" hidden>
+          <aside id="hr-dashboard" class="hr-dashboard">
+            <nav aria-label="Attendance dashboard">
+              <a href="#hr-overview" aria-current="location">Overview</a>
+              <div class="hr-nav-group">
+                <p class="hr-dashboard-label">Attendance</p>
+                <a href="#wfh-meet-import">Import from Google Meet</a>
+              </div>
+              <div class="hr-nav-group">
+                <p class="hr-dashboard-label">Reports</p>
+                <a href="#hr-generate">Generate workbook</a>
+                <a href="#hr-saved-reports">Saved reports</a>
+              </div>
+              <div class="hr-nav-group">
+                <p class="hr-dashboard-label">Setup</p>
+                <a href="#wfh-advanced-settings">Advanced settings</a>
+              </div>
+            </nav>
+          </aside>
+
+          <div class="hr-dashboard-content">
+            <div id="wfh-error" class="message message-error" role="alert" hidden></div>
+            <div id="wfh-success" class="message message-success" role="status" hidden></div>
+            <div id="wfh-loading" class="panel wfh-loading" role="status" hidden>Loading WFH records…</div>
+            <section id="hr-overview" class="hr-overview" aria-labelledby="hr-overview-title" tabindex="-1">
+              <div class="hr-overview-banner">
+                <div class="hr-overview-copy">
+                  <h1 id="hr-overview-title">Attendance overview</h1>
+                  <p>Review work-from-home attendance and prepare monthly reports.</p>
+                </div>
+                <a class="hr-overview-action" href="#wfh-meet-import">Import from Google Meet <span aria-hidden="true">&rarr;</span></a>
+              </div>
+              <section aria-labelledby="hr-overview-shortcuts-title">
+                <h2 class="hr-overview-heading" id="hr-overview-shortcuts-title">What would you like to do?</h2>
+                <div class="hr-overview-shortcuts">
+                  <a href="#hr-saved-reports">
+                    <span class="hr-overview-icon" aria-hidden="true">&#9636;</span>
+                    <strong>Sync WFH attendance</strong>
+                    <span>Open a saved detailed report to sync its month of WFH attendance.</span>
+                  </a>
+                  <a href="#hr-generate">
+                    <span class="hr-overview-icon" aria-hidden="true">&#9638;</span>
+                    <strong>Generate a workbook</strong>
+                    <span>Upload a biometric attendance file to build a monthly report.</span>
+                  </a>
+                </div>
+              </section>
+              <section aria-labelledby="hr-overview-snapshot-title">
+                <h2 class="hr-overview-heading" id="hr-overview-snapshot-title">Workspace snapshot</h2>
+                <dl class="hr-overview-metrics">
+                  <div><dt>Saved reports</dt><dd id="hr-overview-reports">—</dd></div>
+  
+                  <div><dt>WFH-enabled employees</dt><dd id="hr-overview-employees">—</dd></div>
+  
+                  <div><dt>Saved WFH entries</dt><dd id="hr-overview-attendance">—</dd></div>
+  
+                  <div><dt>Google Meet</dt><dd id="hr-overview-meet" class="hr-overview-connection">—</dd></div>
+                </dl>
+              </section>
+              <section class="panel hr-overview-roster" aria-labelledby="hr-overview-roster-title">
+                <h2 id="hr-overview-roster-title">WFH employee roster</h2>
+                <p id="hr-overview-roster-empty" class="wfh-help" hidden>No employees in the roster.</p>
+                <div id="hr-overview-roster-table" class="table-wrap" hidden>
+                  <table class="workbooks-table">
+                    <thead><tr><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Google Meet</th><th scope="col">WFH</th></tr></thead>
+                    <tbody id="hr-overview-roster-rows"></tbody>
+                  </table>
+                </div>
+              </section>
+            </section>
+
+            <section id="hr-generate" class="workspace" aria-label="Generate attendance workbook" tabindex="-1" hidden>
+            <div class="panel upload-panel">
+              <div class="panel-heading">
+                <div>
+                  <p class="step-label"><span>01</span> SOURCE WORKBOOK</p>
+                  <h2>Upload raw attendance</h2>
+                  <p class="panel-subtitle">Choose the monthly .xlsx file you want to format.</p>
+                </div>
+                <span class="file-type-pill">.XLSX</span>
+              </div>
+
+              <input id="raw-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden />
+              <button id="drop-zone" class="drop-zone" type="button" aria-describedby="upload-hint">
+                <span class="upload-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </span>
+                <span class="drop-primary">Drop your workbook here</span>
+                <span class="drop-secondary">or <span>browse files</span></span>
+              </button>
+              <p id="upload-hint" class="upload-hint">Excel workbook, .xlsx format. The raw file is processed in your browser.</p>
+
+              <div id="file-summary" class="file-summary" hidden aria-live="polite">
+                <div class="file-badge" aria-hidden="true">XLSX</div>
+                <div class="file-meta">
+                  <strong id="file-name"></strong>
+                  <span id="file-details"></span>
+                </div>
+                <button id="edit-employee-selection" class="text-button" type="button" hidden>Edit selection</button>
+                <button id="change-file" class="text-button" type="button">Change</button>
+              </div>
+
+              <div id="employee-selection" class="employee-selection" hidden>
+                <div class="employee-selection-heading">
+                  <div>
+                    <p class="step-label"><span>02</span> EMPLOYEE SELECTION</p>
+                    <h3>Select employees</h3>
+                  </div>
+                  <span id="employee-selection-count" class="employee-selection-count">0 selected</span>
+                </div>
+                <input id="employee-search" class="employee-search" type="search" placeholder="Search by name or person ID" autocomplete="off" />
+                <div class="employee-selection-actions">
+                  <label class="employee-select-all">
+                    <input id="employee-select-all" type="checkbox" />
+                    <span>Select all</span>
+                  </label>
+                  <button id="employee-clear-selection" class="text-button" type="button">Clear selection</button>
+                </div>
+                <div class="employee-table-header" aria-hidden="true">
+                  <span>Employee</span>
+                  <span>Shift check-in</span>
+                  <span>Week off</span>
+                </div>
+                <div id="employee-list" class="employee-list" role="group" aria-label="Employees"></div>
+                <p id="employee-schedule-status" class="employee-schedule-status" role="status" aria-live="polite" hidden></p>
+              </div>
+
+              <div id="error-message" class="message message-error" role="alert" hidden></div>
+              <div id="success-message" class="message message-success" role="status" hidden></div>
+
+              <div class="generate-row">
+                <div class="secure-note">
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M10 2.5 4 5v4.1c0 3.8 2.5 6.9 6 8.4 3.5-1.5 6-4.6 6-8.4V5l-6-2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                    <path d="m7.4 9.9 1.7 1.7 3.6-3.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  Only published reports are shared with the admin.
+                </div>
+                <button id="generate-button" class="primary-button" type="button" disabled>
+                  <span>Generate workbook</span>
+                  <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <path d="M4 10h11m0 0-4-4m4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <aside class="side-column" hidden>
+              <div class="panel template-panel">
+                <div class="template-heading">
+                  <span class="template-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none">
+                      <path d="M6 3.8h8.5L19 8.3v11.9H6a2 2 0 0 1-2-2v-12a2.4 2.4 0 0 1 2-2.4Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+                      <path d="M14 4v5h5M8 13h7M8 16h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </span>
+                  <div>
+                    <p class="step-label"><span>02</span> OUTPUT FORMAT</p>
+                    <h3>Attendance sheet</h3>
+                  </div>
+                </div>
+                <div class="template-status"><span></span> Your format is ready</div>
+                <p class="template-copy">Your uploaded template is built into this workflow. Employee rows expand automatically when needed.</p>
+                <div class="template-columns">
+                  <span>PERSON ID</span><span>DAILY STATUS</span><span>MONTHLY TOTALS</span>
+                </div>
+              </div>
+
+            </aside>
+            </section>
+
+            <section id="hr-saved-reports" class="hr-reports" aria-labelledby="hr-reports-title" tabindex="-1" hidden>
+              <div class="admin-heading">
+                <div>
+                  <p class="eyebrow"><span>HR WORKSPACE</span><span class="eyebrow-divider">/</span><span>GENERATED REPORTS</span></p>
+                  <h2 id="hr-reports-title">Your attendance reports</h2>
+                  <p class="intro-description">Detailed reports stay HR-only. Publish a separate simplified report for admin review.</p>
+                </div>
+                <button id="refresh-hr-workbooks" class="secondary-button" type="button">Refresh list</button>
+              </div>
+              <div id="hr-workbooks-error" class="message message-error" role="alert" hidden></div>
+              <div id="hr-workbooks-success" class="message message-success" role="status" hidden></div>
+              <div id="hr-workbooks-loading" class="panel admin-empty" hidden>Loading your reports…</div>
+              <div id="hr-workbooks-empty" class="panel admin-empty" hidden>
+                <span class="empty-icon" aria-hidden="true">↗</span>
+                <h2>No reports generated yet</h2>
+                <p>Generated reports will appear here as drafts.</p>
+              </div>
+              <div id="hr-workbooks-panel" class="panel workbooks-panel" hidden>
+                <div class="table-wrap">
+                  <table class="workbooks-table">
+                    <thead>
+                      <tr>
+                        <th>REPORT</th>
+                        <th>TYPE</th>
+                        <th>EMPLOYEES</th>
+                        <th>DATE GENERATED</th>
+                        <th>STATUS</th>
+                        <th>ACTIONS</th>
+                      </tr>
+                    </thead>
+                    <tbody id="hr-workbooks-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <section id="wfh-workspace" class="wfh-workspace" aria-labelledby="wfh-title" hidden>
+              <div class="wfh-heading">
+                <div>
+                  <h2 id="wfh-title">Work-from-home attendance</h2>
+                  <p class="intro-description">Review Google Meet attendance and see saved WFH records in one place.</p>
+                </div>
+              </div>
+
+              <section id="wfh-meet-import" class="panel wfh-form-panel" aria-labelledby="wfh-meet-title" tabindex="-1" hidden>
+                <h3 id="wfh-meet-title">Import Google Meet attendance</h3>
+                <p class="wfh-help">Review join and leave times for a date range, then save eligible attendance.</p>
+                <details id="wfh-meet-setup" class="wfh-testing" open>
+                  <summary>Google Meet setup</summary>
+                  <form id="wfh-meet-setup-form" class="wfh-form">
+                    <label>Recurring Meet link or code <input id="wfh-meet-link" type="text" maxlength="512" required /></label>
+                    <label id="wfh-meet-client-upload">Google Desktop client JSON <input id="wfh-meet-client-file" type="file" accept=".json,application/json" /></label>
+                    <div class="wfh-form-actions">
+                      <button class="secondary-button" type="submit">Save Meet setup</button>
+                      <button id="wfh-meet-replace-client" class="secondary-button" type="button" aria-expanded="false" aria-controls="wfh-meet-client-upload" hidden>Replace JSON file</button>
+                    </div>
+                  </form>
+                  <p id="wfh-meet-setup-status" class="wfh-help" role="status"></p>
+                  <div id="wfh-meet-account-actions"></div>
+                </details>
+                <p id="wfh-meet-saved-code" class="wfh-help"></p>
+                <div id="wfh-meet-connect-actions">
+                  <button id="wfh-meet-connect" class="secondary-button" type="button" disabled>Connect Google Meet</button>
+                </div>
+                <p id="wfh-meet-connect-status" class="wfh-help" role="status"></p>
+                <a id="wfh-meet-sign-in" class="secondary-button" target="_blank" rel="noopener noreferrer" hidden>Continue to Google sign-in</a>
+                <form id="wfh-meet-preview-form" class="wfh-form">
+                  <label>From date <input id="wfh-meet-from" type="date" required /></label>
+                  <label>To date <input id="wfh-meet-to" type="date" required /></label>
+                  <div class="wfh-form-actions">
+                    <button class="primary-button" type="submit">Preview Google Meet</button>
+                  </div>
+                </form>
+                <p id="wfh-meet-status" class="wfh-help" role="status"></p>
+                <div id="wfh-meet-filter" class="wfh-filter-panel" hidden>
+                  <label>Show employee
+                    <select id="wfh-meet-employee"><option value="">All employees</option></select>
+                  </label>
+                  <p id="wfh-meet-filter-count" class="wfh-help" role="status"></p>
+                </div>
+                <div id="wfh-meet-results" class="table-wrap" hidden>
+                  <table class="workbooks-table">
+                    <thead><tr><th>Employee</th><th>Joined as (Google Meet)</th><th>Attendance date</th><th>First join (IST)</th><th>Last leave (IST)</th><th>Sessions</th><th>Tracked camera off</th><th>Save status</th></tr></thead>
+                    <tbody id="wfh-meet-rows"></tbody>
+                  </table>
+                </div>
+                <form id="wfh-meet-approval-form" hidden>
+                  <p class="wfh-help">Existing attendance is kept. Run a new preview after open sessions end.</p>
+                  <button id="wfh-meet-save" class="primary-button" type="submit" disabled>Save all eligible attendance</button>
+                  <p id="wfh-meet-save-status" class="wfh-help" role="status"></p>
+                </form>
+              </section>
+
+              <details id="wfh-advanced-settings" class="panel wfh-fold" hidden>
+                <summary>Advanced settings</summary>
+                <div class="wfh-fold-body">
+                  <div class="wfh-form-panel">
+                    <p id="wfh-camera-status" class="wfh-help">Live camera monitoring is off.</p>
+                    <form id="wfh-settings-form" class="wfh-form">
+                      <label>Configured attendance provider <select id="wfh-provider"><option value="DAYMARK_MANUAL">Daymark HR entry</option><option value="GOOGLE_MEET" disabled>Google Meet (use the attendance preview above)</option></select></label>
+                      <label>Daily camera OFF allowance (minutes) <input id="wfh-allowance" type="number" min="0" max="1440" step="1" required /></label>
+                      <label class="wfh-checkbox"><input id="wfh-notifications-enabled" type="checkbox" /> Save camera allowance exceedances</label>
+                      <label>Data retention (days) <input id="wfh-retention" type="number" min="1" max="3650" required /></label>
+                      <button class="primary-button" type="submit">Save settings</button>
+                    </form>
+                    <dl id="wfh-settings-status" class="wfh-settings-status"></dl>
+                    <form id="wfh-camera-team-form" class="wfh-form">
+                      <h3>Employee camera monitoring</h3>
+                      <p class="wfh-help">Generate one private code per employee. The code expires in 20 minutes after issue.</p>
+                      <label>WFH employee <select id="wfh-camera-team-person" required></select></label>
+                      <button id="wfh-camera-team-issue" class="secondary-button" type="submit">Create enrollment code</button>
+                      <button id="wfh-camera-team-revoke" class="secondary-button" type="button">Revoke enrollment</button>
+                      <label id="wfh-camera-team-code-label" hidden>Copy this code into the employee’s extension <textarea id="wfh-camera-team-code" readonly></textarea></label>
+                    </form>
+                    <form id="wfh-camera-test-form" class="wfh-form">
+                      <h3>Local camera notification test</h3>
+                      <p class="wfh-help">Pair Chrome on this PC for a 20-minute test. Use this to check the browser connection. Employee camera totals appear in the Meet attendance table.</p>
+                      <label>Test employee Person ID <input id="wfh-camera-test-person" required /></label>
+                      <button class="secondary-button" type="submit">Create pairing code</button>
+                      <button id="wfh-camera-test-stop" class="secondary-button" type="button">Stop test</button>
+                      <label id="wfh-camera-test-code-label" hidden>Copy this pairing code into the extension <textarea id="wfh-camera-test-code" readonly></textarea></label>
+                    </form>
+                  </div>
+                </div>
+              </details>
+
+            </section>
+          </div>
+        </div>
+
+        <section id="admin-view" class="admin-view" aria-labelledby="admin-title" hidden>
+          <div class="admin-heading">
+            <div>
+              <p class="eyebrow"><span>ADMIN WORKSPACE</span><span class="eyebrow-divider">/</span><span>HR GENERATED FILES</span></p>
+              <h1 id="admin-title">Attendance sheets.<br /><span>All in one place.</span></h1>
+              <p class="intro-description">Review and download the simplified attendance reports published by HR.</p>
+            </div>
+            <button id="refresh-workbooks" class="secondary-button" type="button">
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M16 8a6 6 0 0 0-10.7-2L4 7m0 0V3.8M4 7h3.2M4 12a6 6 0 0 0 10.7 2L16 13m0 0v3.2M16 13h-3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              Refresh list
+            </button>
+          </div>
+          <div id="admin-error" class="message message-error" role="alert" hidden></div>
+          <div id="admin-loading" class="panel admin-empty" hidden>Loading attendance sheets…</div>
+          <div id="admin-empty" class="panel admin-empty" hidden>
+            <span class="empty-icon" aria-hidden="true">↗</span>
+            <h2>No attendance sheets yet</h2>
+            <p>Simplified reports will appear here after HR publishes them.</p>
+          </div>
+          <div id="workbooks-panel" class="panel workbooks-panel" hidden>
+            <div class="workbooks-panel-heading">
+              <div>
+                <h2>Generated workbooks</h2>
+                <p id="workbooks-count" class="panel-subtitle"></p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="workbooks-table">
+                <thead>
+                  <tr>
+                    <th>REPORT</th>
+                    <th>EMPLOYEES</th>
+                    <th>GENERATED BY</th>
+                    <th>DATE GENERATED</th>
+                    <th><span class="visually-hidden">Download</span></th>
+                  </tr>
+                </thead>
+                <tbody id="workbooks-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <dialog id="workbook-preview-dialog" class="workbook-preview-dialog" aria-labelledby="workbook-preview-title">
+          <div class="workbook-preview-shell">
+            <div class="workbook-preview-header">
+              <div>
+                <p class="eyebrow">REPORT PREVIEW</p>
+                <h2 id="workbook-preview-title"></h2>
+              </div>
+              <div class="preview-header-actions">
+                <button id="save-workbook-edit" class="primary-button preview-save-button" type="button" hidden>Save changes</button>
+                <button id="close-workbook-preview" class="secondary-button" type="button">Close</button>
+              </div>
+            </div>
+            <div id="workbook-preview-status" class="preview-status" role="status"></div>
+            <div id="workbook-preview-content" class="workbook-preview-content"></div>
+          </div>
+        </dialog>
+
+        <dialog id="wfh-sync-dialog" class="wfh-sync-dialog" aria-labelledby="wfh-sync-title">
+          <div class="wfh-sync-shell">
+            <div class="wfh-panel-heading">
+              <div><p class="eyebrow">DETAILED REPORT · HR ONLY</p><h2 id="wfh-sync-title">Sync WFH Attendance</h2></div>
+              <button id="wfh-sync-close" class="secondary-button" type="button">Close</button>
+            </div>
+            <p id="wfh-sync-status" class="preview-status"></p>
+            <fieldset id="wfh-sync-employee-picker" class="wfh-sync-employee-picker">
+              <legend>Select employees to include</legend>
+              <div id="wfh-sync-employee-list"></div>
+            </fieldset>
+            <button id="wfh-sync-preview" class="secondary-button" type="button">Preview proposed changes</button>
+            <div id="wfh-sync-proposals" class="wfh-sync-proposals" hidden></div>
+            <div class="wfh-sync-actions">
+              <button id="wfh-sync-apply" class="primary-button" type="button" hidden>Apply approved WFH records</button>
+            </div>
+          </div>
+        </dialog>
+      </main>
+
+      <footer class="footer">
+        <span>DAYMARK <span class="footer-dot">•</span> ATTENDANCE WORKBOOK GENERATOR</span>
+        <span>Built for clear, consistent records.</span>
+      </footer>
+    </div>
+
+  </body>
+</html>

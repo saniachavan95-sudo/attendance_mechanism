@@ -1,0 +1,539 @@
+const byId = (id) => document.getElementById(id);
+let csrfToken = "";
+let state = null;
+let initialized = false;
+
+function message(element, text, isError = false) {
+  element.textContent = text;
+  element.hidden = !text;
+  element.classList.toggle("message-error", isError);
+  element.classList.toggle("message-success", Boolean(text) && !isError);
+}
+
+async function requestJson(url, options = {}) {
+  const response = await fetch(url, { credentials: "same-origin", ...options });
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("The WFH service returned an unreadable response.");
+  }
+  if (!response.ok) throw new Error(payload.error || "The WFH request could not be completed.");
+  return payload;
+}
+
+function postOptions(payload) {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+    body: JSON.stringify(payload),
+  };
+}
+
+function putOptions(payload) {
+  return {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+    body: JSON.stringify(payload),
+  };
+}
+
+function todayInIndia() {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function formatTime(value) {
+  if (!value) return "Pending";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "Unknown"
+    : date.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short", hour12: true });
+}
+
+function durationLabel(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  const remaining = seconds % 60;
+  return `${hours}h ${minutes}m ${remaining}s`;
+}
+
+function makeCell(value) {
+  const cell = document.createElement("td");
+  cell.textContent = value == null || value === "" ? "—" : String(value);
+  return cell;
+}
+
+function activeMappings() {
+  return state.mappings.filter((mapping) =>
+    mapping.mappingStatus === "ACTIVE" && mapping.wfhTrackingEnabled,
+  );
+}
+
+function compareEmployeeIds(a, b) {
+  return a.personId.localeCompare(b.personId, undefined, { numeric: true }) ||
+    a.personId.localeCompare(b.personId);
+}
+
+function renderMappings() {
+  const rows = byId("hr-overview-roster-rows");
+  rows.replaceChildren();
+  byId("hr-overview-roster-table").hidden = state.mappings.length === 0;
+  byId("hr-overview-roster-empty").hidden = state.mappings.length > 0;
+  for (const mapping of state.mappings.toSorted(compareEmployeeIds)) {
+    const row = document.createElement("tr");
+    row.append(
+      makeCell(mapping.personId),
+      makeCell(mapping.employeeName),
+      makeCell(mapping.externalIdentityRef ? "Linked" : "Unlinked"),
+      makeCell(mapping.mappingStatus === "ACTIVE" && mapping.wfhTrackingEnabled ? "Enabled" : "Inactive"),
+    );
+    rows.append(row);
+  }
+}
+
+function renderSettings() {
+  byId("wfh-provider").value = state.settings.configuredAttendanceProvider === "MOCK"
+    ? "DAYMARK_MANUAL" : state.settings.configuredAttendanceProvider;
+  byId("wfh-allowance").value = String(state.settings.dailyCameraOffAllowanceSeconds / 60);
+  byId("wfh-notifications-enabled").checked = state.settings.hrCameraOffThresholdNotificationsEnabled;
+  byId("wfh-retention").value = String(state.settings.dataRetentionDays);
+  const employees = byId("wfh-camera-team-person");
+  const selected = employees.value;
+  employees.replaceChildren(new Option("Select employee", ""));
+  for (const mapping of state.mappings.filter((item) => item.mappingStatus === "ACTIVE" && item.wfhTrackingEnabled)) {
+    const enrollment = state.cameraTeam?.find((item) => item.personId === mapping.personId);
+    const status = enrollment?.connected ? "Connected" : enrollment?.enrolled ? "Enrolled" : enrollment ? "Code pending" : "Unenrolled";
+    employees.add(new Option(`${mapping.employeeName} (${mapping.personId}) — ${status}`, mapping.personId));
+  }
+  if ([...employees.options].some((option) => option.value === selected)) employees.value = selected;
+  const connected = state.cameraTeam?.filter((item) => item.connected).length ?? 0;
+  const monitoring = connected ? `${connected} connected` : state.cameraTest?.connected ? "Connected (local test)" : state.cameraTest?.active
+    ? "Waiting for Chrome and Meet" : "Live camera monitoring is off.";
+  byId("wfh-camera-status").textContent = monitoring;
+  const fields = [
+    ["WFH integration", "Enabled for local HR entry"],
+    ["Monitoring connection", monitoring],
+    ["Last successful synchronization", formatTime(state.settings.lastSuccessfulSynchronizationAt)],
+  ];
+  const list = byId("wfh-settings-status");
+  list.replaceChildren(...fields.flatMap(([label, value]) => {
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const detail = document.createElement("dd");
+    detail.textContent = value;
+    return [term, detail];
+  }));
+}
+
+function render() {
+  byId("hr-overview-employees").textContent = String(activeMappings().length);
+  byId("hr-overview-attendance").textContent = String(state.attendance.length);
+  renderMappings();
+  renderSettings();
+}
+
+export async function refreshWfhRoster() {
+  byId("wfh-loading").hidden = false;
+  try {
+    state = await requestJson("/api/hr/wfh");
+    render();
+  } catch (error) {
+    message(byId("wfh-error"), error.message, true);
+  } finally {
+    byId("wfh-loading").hidden = true;
+  }
+}
+
+async function mutate(operation, successText = "", errorId = "wfh-error") {
+  message(byId(errorId), "");
+  message(byId("wfh-success"), "");
+  try {
+    await operation();
+    await refreshWfhRoster();
+    if (successText) message(byId("wfh-success"), successText);
+  } catch (error) {
+    message(byId(errorId), error instanceof Error ? error.message : "The WFH request failed.", true);
+  }
+}
+
+function renderMeetConnection({ connected, staysLinked }) {
+  byId("hr-overview-meet").textContent = connected ? "Connected" : "Not connected";
+  const link = byId("wfh-meet-sign-in");
+  const button = byId("wfh-meet-connect");
+  const status = byId("wfh-meet-connect-status");
+  const actions = byId(staysLinked ? "wfh-meet-account-actions" : "wfh-meet-connect-actions");
+  if (button.parentElement !== actions) actions.append(button);
+  button.textContent = staysLinked ? "Change Google account" : connected ? "Reconnect Google Meet" : "Connect Google Meet";
+  if (!link.hidden && !connected) return;
+  link.hidden = true;
+  status.textContent = staysLinked ? "Google Meet is linked on this PC. Choose a date range and preview attendance."
+    : connected ? "Google Meet is connected for this session." : "";
+}
+
+function showMeetClientUpload(show) {
+  const clientFile = byId("wfh-meet-client-file");
+  const replace = byId("wfh-meet-replace-client");
+  byId("wfh-meet-client-upload").hidden = !show;
+  clientFile.disabled = !show;
+  clientFile.required = show;
+  if (!show) clientFile.value = "";
+  replace.setAttribute("aria-expanded", String(show));
+  replace.textContent = show ? "Cancel replacement" : "Replace JSON file";
+}
+
+function renderMeetSetup({ meetingCode, hasClient, connected, staysLinked }) {
+  byId("wfh-meet-link").value = meetingCode ? "https://meet.google.com/" + meetingCode : "";
+  const clientFile = byId("wfh-meet-client-file");
+  clientFile.value = "";
+  byId("wfh-meet-replace-client").hidden = !hasClient;
+  showMeetClientUpload(!hasClient);
+  byId("wfh-meet-connect").disabled = !hasClient;
+  byId("wfh-meet-setup").open = !hasClient;
+  byId("wfh-meet-saved-code").textContent = hasClient
+    ? "Saved meeting: " + meetingCode + " · Desktop client saved"
+    : "Save the meeting link and Desktop client file once to connect.";
+  renderMeetConnection({ connected, staysLinked });
+}
+
+function showDashboardSection(focus = false) {
+  if (byId("hr-view").hidden) return;
+  const links = [...byId("hr-dashboard").querySelectorAll("nav a")];
+  const current = links.find((link) => link.hash === window.location.hash) ?? links[0];
+  const target = byId(current.hash.slice(1));
+  const wfhWorkspace = byId("wfh-workspace");
+  wfhWorkspace.hidden = !wfhWorkspace.contains(target);
+  for (const link of links) {
+    const section = byId(link.hash.slice(1));
+    section.hidden = section !== target;
+    if (section === target) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  }
+  if (target instanceof HTMLDetailsElement) target.open = true;
+  if (focus) {
+    const focusTarget = target instanceof HTMLDetailsElement ? target.querySelector("summary") : target;
+    focusTarget.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+}
+
+function initializeHandlers() {
+  window.addEventListener("hashchange", () => showDashboardSection(true));
+  byId("hr-dashboard").addEventListener("click", (event) => {
+    const link = event.target.closest("a[href^='#']");
+    if (link && link.hash === window.location.hash) {
+      event.preventDefault();
+      showDashboardSection(true);
+    }
+  });
+  byId("wfh-meet-replace-client").addEventListener("click", () => {
+    const show = byId("wfh-meet-client-upload").hidden;
+    showMeetClientUpload(show);
+    if (show) byId("wfh-meet-client-file").focus();
+  });
+  byId("wfh-meet-setup-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const submit = event.currentTarget.querySelector("button");
+    const status = byId("wfh-meet-setup-status");
+    const file = byId("wfh-meet-client-file").files[0];
+    submit.disabled = true;
+    status.textContent = "";
+    try {
+      const body = { meeting: byId("wfh-meet-link").value };
+      if (file) {
+        let installed;
+        try {
+          if (file.size <= 16_384) installed = JSON.parse(await file.text()).installed;
+        } catch {
+          // An invalid JSON file and a web OAuth client use the same prompt.
+        }
+        if (!installed?.client_id || !installed.client_secret) {
+          throw new Error("Select the JSON downloaded from your Google Desktop OAuth client.");
+        }
+        body.clientId = installed.client_id;
+        body.clientSecret = installed.client_secret;
+      }
+      const setup = await requestJson("/api/hr/wfh/meet-setup", putOptions(body));
+      renderMeetSetup(setup);
+      await refreshMeetConnection();
+      resetMeetReview();
+      const link = byId("wfh-meet-sign-in");
+      link.hidden = true;
+      link.removeAttribute("href");
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "The Meet setup could not be saved.";
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  byId("wfh-meet-connect").addEventListener("click", async (event) => {
+    const submit = event.currentTarget;
+    const status = byId("wfh-meet-connect-status");
+    const link = byId("wfh-meet-sign-in");
+    link.hidden = true;
+    link.removeAttribute("href");
+    status.textContent = "";
+    submit.disabled = true;
+    try {
+      const { authorizationUrl } = await requestJson("/api/hr/wfh/meet-connect", postOptions({}));
+      link.href = authorizationUrl;
+      link.hidden = false;
+      link.focus();
+      status.textContent = "Continue to Google, then return here to preview attendance.";
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : "Google sign-in could not start.";
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  window.addEventListener("focus", () => {
+    if (csrfToken) void refreshMeetConnection();
+  });
+  const meetFrom = byId("wfh-meet-from");
+  const meetTo = byId("wfh-meet-to");
+  const [year, month] = todayInIndia().split("-").map(Number);
+  meetFrom.value = new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 10);
+  meetTo.value = new Date(Date.UTC(year, month - 1, 0)).toISOString().slice(0, 10);
+  const meetForm = byId("wfh-meet-preview-form");
+  const meetRows = byId("wfh-meet-rows");
+  const meetResults = byId("wfh-meet-results");
+  const employeeFilter = byId("wfh-meet-employee");
+  const filterPanel = byId("wfh-meet-filter");
+  const filterCount = byId("wfh-meet-filter-count");
+  const approvalForm = byId("wfh-meet-approval-form");
+  const saveButton = byId("wfh-meet-save");
+  const saveStatus = byId("wfh-meet-save-status");
+  const previewStatus = byId("wfh-meet-status");
+  let reviewVersion = 0;
+  let meetPreviewId = null;
+  let savingMeet = false;
+  const eligibleRows = new Map();
+  const updateSaveButton = () => {
+    saveButton.disabled = savingMeet || !meetPreviewId || !eligibleRows.size;
+    saveButton.textContent = eligibleRows.size
+      ? "Save all eligible attendance (" + eligibleRows.size + ")" : "Save all eligible attendance";
+  };
+  const filterMeetRows = () => {
+    const selected = employeeFilter.value;
+    let visible = 0;
+    for (const row of meetRows.rows) {
+      row.hidden = Boolean(selected && row.dataset.employeeFilter !== selected);
+      if (!row.hidden) visible += 1;
+    }
+    filterCount.textContent = "Showing " + visible + " of " + meetRows.rows.length + " rows";
+    updateSaveButton();
+  };
+  employeeFilter.addEventListener("change", filterMeetRows);
+  const resetMeetReview = () => {
+    reviewVersion += 1;
+    meetPreviewId = null;
+    eligibleRows.clear();
+    meetResults.hidden = true;
+    filterPanel.hidden = true;
+    employeeFilter.replaceChildren(new Option("All employees", ""));
+    filterCount.textContent = "";
+    approvalForm.hidden = true;
+    meetRows.replaceChildren();
+    saveStatus.textContent = "";
+    previewStatus.textContent = "";
+    updateSaveButton();
+  };
+  meetForm.addEventListener("input", resetMeetReview);
+  meetForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    resetMeetReview();
+    const version = reviewVersion;
+    if (meetFrom.value > meetTo.value) {
+      previewStatus.textContent = "From date must be on or before To date.";
+      meetFrom.focus();
+      return;
+    }
+    const buttons = meetForm.querySelectorAll("button");
+    buttons.forEach((button) => { button.disabled = true; });
+    previewStatus.textContent = "Loading preview…";
+    try {
+      const preview = await requestJson("/api/hr/wfh/meet-preview", postOptions({
+        fromDate: meetFrom.value,
+        toDate: meetTo.value,
+        sample: false,
+      }));
+      if (version !== reviewVersion) return;
+      void refreshMeetConnection();
+      meetPreviewId = preview.previewId;
+      const employeesInPreview = new Map();
+      for (const entry of preview.rows) {
+        const row = document.createElement("tr");
+        const employeeLabel = entry.personId ? entry.employeeName + " (" + entry.personId + ")" : "Unmapped";
+        row.dataset.employeeFilter = entry.personId ? "employee:" + entry.personId : "unmapped";
+        if (entry.personId) employeesInPreview.set(row.dataset.employeeFilter, employeeLabel);
+        const status = makeCell(entry.blockedReason ?? "Ready to save");
+        if (!entry.blockedReason) eligibleRows.set(entry.personId + ":" + entry.attendanceDate, status);
+        row.append(
+          makeCell(employeeLabel),
+          makeCell(entry.meetDisplayName || "Name unavailable"),
+          makeCell(entry.attendanceDate),
+          makeCell(formatTime(entry.checkInAt)),
+          makeCell(formatTime(entry.checkOutAt)),
+          makeCell(String(entry.sessionCount)),
+          makeCell(entry.cameraOffSeconds == null ? "No camera data" : durationLabel(entry.cameraOffSeconds)),
+          status,
+        );
+        meetRows.append(row);
+      }
+      for (const [key, label] of [...employeesInPreview].sort((a, b) => a[1].localeCompare(b[1]))) {
+        employeeFilter.add(new Option(label, key));
+      }
+      meetResults.hidden = preview.rows.length === 0;
+      filterPanel.hidden = meetResults.hidden;
+      approvalForm.hidden = eligibleRows.size === 0;
+      filterMeetRows();
+      const skipped = preview.skippedParticipants
+        ? " Skipped " + preview.skippedParticipants + " participant record(s) without a usable Google identity."
+        : "";
+      const linked = preview.autoLinkedEmployees
+        ? " Linked " + preview.autoLinkedEmployees + " employee(s) by matching Meet names." : "";
+      if (preview.autoLinkedEmployees) void refreshWfhRoster();
+      previewStatus.textContent = "Google Meet. " +
+        (preview.rows.length ? preview.rows.length + " rows in preview." : "No sessions matched employee names in this date range.") +
+        " No attendance saved yet." + linked + skipped +
+        " Google Meet keeps conference records for 30 days after each call.";
+    } catch (error) {
+      if (version === reviewVersion) {
+        previewStatus.textContent = error instanceof Error ? error.message : "The Meet preview failed.";
+        void refreshMeetConnection();
+      }
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  });
+  approvalForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!meetPreviewId || !eligibleRows.size || savingMeet) return;
+    savingMeet = true;
+    saveButton.disabled = true;
+    employeeFilter.disabled = true;
+    const previewControls = meetForm.querySelectorAll("input, button, select");
+    previewControls.forEach((control) => { control.disabled = true; });
+    saveStatus.textContent = "Saving attendance…";
+    try {
+      const result = await requestJson("/api/hr/wfh/meet-approve", postOptions({
+        previewId: meetPreviewId,
+        allEligible: true,
+      }));
+      const outcomes = new Map([
+        ...result.saved.map(({ personId, attendanceDate }) => [personId + ":" + attendanceDate, "Saved"]),
+        ...result.skipped.map(({ personId, attendanceDate, reason }) => [personId + ":" + attendanceDate, reason]),
+      ]);
+      for (const [key, status] of eligibleRows) {
+        status.textContent = outcomes.get(key) ?? "Run a fresh preview";
+      }
+      eligibleRows.clear();
+      saveStatus.textContent = "Saved " + result.saved.length + " attendance record(s)." +
+        (result.skipped.length ? " Skipped " + result.skipped.length + " record(s). See the Save status column." : "");
+      previewStatus.textContent = "To add saved WFH entries to Excel, open the matching detailed report under Saved reports and click Sync WFH Attendance.";
+      await refreshWfhRoster();
+    } catch (error) {
+      saveStatus.textContent = error instanceof Error ? error.message : "Attendance could not be saved.";
+    } finally {
+      previewControls.forEach((control) => { control.disabled = false; });
+      savingMeet = false;
+      employeeFilter.disabled = false;
+      updateSaveButton();
+    }
+  });
+  byId("wfh-settings-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const allowanceMinutes = Number(byId("wfh-allowance").value);
+    if (!Number.isInteger(allowanceMinutes) || allowanceMinutes < 0 || allowanceMinutes > 1440) {
+      message(byId("wfh-error"), "Allowance must be from 0 to 1,440 whole minutes.", true);
+      return;
+    }
+    await mutate(async () => {
+      await requestJson("/api/hr/wfh/settings", putOptions({
+        configuredAttendanceProvider: byId("wfh-provider").value,
+        dailyCameraOffAllowanceSeconds: allowanceMinutes * 60,
+        hrCameraOffThresholdNotificationsEnabled: byId("wfh-notifications-enabled").checked,
+        dataRetentionDays: Number(byId("wfh-retention").value),
+      }));
+    }, "WFH settings saved.");
+  });
+  const clearEnrollmentCode = () => {
+    byId("wfh-camera-team-code").value = "";
+    byId("wfh-camera-team-code-label").hidden = true;
+  };
+  byId("wfh-camera-team-person").addEventListener("change", clearEnrollmentCode);
+  byId("wfh-camera-team-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    clearEnrollmentCode();
+    await mutate(async () => {
+      const code = await requestJson("/api/hr/wfh/camera-team/issue", postOptions({
+        personId: byId("wfh-camera-team-person").value,
+      }));
+      byId("wfh-camera-team-code").value = JSON.stringify(code);
+      byId("wfh-camera-team-code-label").hidden = false;
+    });
+  });
+  byId("wfh-camera-team-revoke").addEventListener("click", async () => {
+    const select = byId("wfh-camera-team-person");
+    if (!select.reportValidity()) return;
+    clearEnrollmentCode();
+    await mutate(() => requestJson("/api/hr/wfh/camera-team/revoke", postOptions({ personId: select.value })), "Camera enrollment revoked.");
+  });
+  byId("wfh-camera-test-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    byId("wfh-camera-test-code-label").hidden = true;
+    byId("wfh-camera-test-code").value = "";
+    await mutate(async () => {
+      const pairing = await requestJson("/api/hr/wfh/camera-test", postOptions({
+        personId: byId("wfh-camera-test-person").value.trim(),
+      }));
+      byId("wfh-camera-test-code").value = JSON.stringify(pairing);
+      byId("wfh-camera-test-code-label").hidden = false;
+    });
+  });
+  byId("wfh-camera-test-stop").addEventListener("click", async () => {
+    await mutate(async () => {
+      await requestJson("/api/hr/wfh/camera-test/stop", postOptions({}));
+      byId("wfh-camera-test-code").value = "";
+      byId("wfh-camera-test-code-label").hidden = true;
+    });
+  });
+
+}
+
+async function refreshMeetConnection() {
+  try {
+    renderMeetConnection(await requestJson("/api/hr/wfh/meet-setup"));
+  } catch {
+    // The preview and connect buttons show their own request errors.
+  }
+}
+
+export async function initializeWfhInterface(token) {
+  csrfToken = token;
+  if (!initialized) {
+    initializeHandlers();
+    initialized = true;
+  }
+  showDashboardSection();
+  byId("hr-overview-roster-rows").replaceChildren();
+  byId("hr-overview-roster-table").hidden = true;
+  byId("hr-overview-roster-empty").hidden = true;
+  for (const id of ["hr-overview-employees", "hr-overview-attendance", "hr-overview-meet"]) byId(id).textContent = "—";
+  await Promise.all([
+    refreshWfhRoster(),
+    requestJson("/api/hr/wfh/meet-setup").then(renderMeetSetup).catch((error) => {
+      byId("wfh-meet-setup-status").textContent = error.message;
+    }),
+  ]);
+}
+
+export function resetWfhInterface() {
+  csrfToken = "";
+  byId("wfh-camera-team-code").value = "";
+  byId("wfh-camera-team-code-label").hidden = true;
+}

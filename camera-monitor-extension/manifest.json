@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Daymark Camera Monitor - Local enrollment",
+  "version": "1.3.0",
+  "description": "Send camera state from a paired WFH Meet to Daymark on this PC.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

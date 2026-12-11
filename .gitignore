@@ -1,0 +1,13 @@
+node_modules/
+dist/
+release/
+.env
+*.log
+/wfh-attendance.json
+/employee-mapping.json
+/camera-events.json
+/notifications.json
+/wfh-settings.json
+/wfh-sync-history.json
+
+.env.daymark-meet*.json*

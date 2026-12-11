@@ -1,0 +1,18 @@
+.remember-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 5px !important;
+  color: #64736d !important;
+  cursor: pointer;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+}
+
+.login-form .remember-option input {
+  width: 15px;
+  min-height: 15px;
+  margin: 0;
+  padding: 0;
+  accent-color: #13745e;
+}

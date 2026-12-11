@@ -1,0 +1,188 @@
+.employee-selection {
+  margin-top: 14px;
+  padding: 14px;
+  overflow-x: auto;
+  border: 1px solid #e4ece8;
+  border-radius: 9px;
+  background: #fbfdfc;
+}
+
+.employee-selection-heading,
+.employee-selection-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.employee-selection-heading h3 {
+  margin: 5px 0 0;
+  font-size: 15px;
+}
+
+.employee-selection-count {
+  padding: 6px 8px;
+  border-radius: 20px;
+  color: #25725d;
+  background: #eaf5ef;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.employee-search {
+  width: 100%;
+  min-height: 38px;
+  margin: 12px 0 8px;
+  padding: 0 10px;
+  border: 1px solid #dfe7e3;
+  border-radius: 7px;
+  outline: none;
+  color: var(--ink);
+  background: #fff;
+  font: inherit;
+  font-size: 11px;
+}
+
+.employee-search:focus {
+  border-color: #3a9a7a;
+  box-shadow: 0 0 0 3px #3a9a7a1f;
+}
+
+.employee-select-all,
+.employee-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #52655e;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.employee-select-all input,
+.employee-option input {
+  width: 15px;
+  height: 15px;
+  accent-color: #13745e;
+}
+
+.employee-table-header,
+.employee-list .employee-option-card {
+  min-width: 700px;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 145px minmax(330px, 1.7fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.employee-table-header {
+  padding: 9px 16px;
+  color: #788780;
+  background: #f3f7f5;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+
+.employee-list {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 0 8px;
+  border: 1px solid #edf1ef;
+  border-top: 0;
+  border-radius: 0 0 7px 7px;
+  background: #fff;
+}
+
+.employee-list .employee-option-card {
+  padding: 0;
+  border-bottom: 1px solid #edf1ef;
+}
+
+.employee-list .employee-option-card:last-child {
+  border-bottom: 0;
+}
+
+.employee-schedule-status {
+  margin: 8px 0 0;
+  color: #25725d;
+  font-size: 10px;
+}
+
+.employee-schedule-status.is-error {
+  color: #b42318;
+}
+
+.employee-option {
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px;
+}
+
+.employee-option:hover {
+  background: #f3f8f5;
+}
+
+.employee-option span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.employee-shift-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #52655e;
+  font-size: 10px;
+}
+
+.employee-shift-row input {
+  width: 120px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid #dfe7e3;
+  border-radius: 6px;
+  color: var(--ink);
+  background: #fbfcfb;
+  font: inherit;
+  font-size: 10px;
+}
+
+.employee-weekoffs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  color: #52655e;
+  font-size: 9px;
+}
+
+.employee-weekoff-day {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.employee-weekoff-day input {
+  width: 13px;
+  height: 13px;
+}
+
+.employee-weekoff-label {
+  display: none;
+}
+
+@media (max-width: 580px) {
+  .employee-selection {
+    padding: 12px;
+  }
+
+  .employee-table-header,
+  .employee-list .employee-option-card {
+    min-width: 680px;
+  }
+}
