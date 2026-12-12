@@ -1,3 +1,4 @@
+import { reportDayNumber } from "./reports.js";
 import { excelClockDateSeconds } from "./work-duration.js";
 import {
   extractAttendanceData,
@@ -11,7 +12,10 @@ import {
 } from "./reports.js";
 import {
   APPROVED_HALF_DAY,
-  approvedHalfDayBalanceUpdates,
+  calculatePaidLeaveBalances,
+  firstPaidLeaveApril,
+  probationEndFromJoiningDate,
+  hasPaidLeaveStatus,
   findAnnualPaidLeaveViolations,
   getFinancialYearStartYear,
 } from "./paid-leaves.js";
@@ -267,7 +271,7 @@ function renderHrWorkbooks(records) {
       employeePreviewButton.textContent = "Employees";
       employeePreviewButton.setAttribute("aria-label", `Preview employees in ${record.filename}`);
       employeePreviewButton.addEventListener("click", () =>
-        previewHrEmployees(record.id, record.filename, employeePreviewButton),
+        previewHrEmployees(record, employeePreviewButton),
       );
       actionCell.append(employeePreviewButton);
 
@@ -406,7 +410,9 @@ function renderWorkbookPreview(workbook, { simplified = false } = {}) {
     for (let columnNumber = 1; columnNumber <= visibleColumns; columnNumber += 1) {
       const cell = document.createElement("td");
       const workbookCell = worksheet.getCell(rowNumber, columnNumber);
-      cell.textContent = getWorkbookCellText(workbookCell);
+      const dayNumber = !simplified && rowNumber === 7 && columnNumber >= 2 && columnNumber <= 32
+        ? reportDayNumber(workbookCell.value) : null;
+      cell.textContent = dayNumber === null ? getWorkbookCellText(workbookCell) : String(dayNumber);
       if (!simplified) {
         const workbookCellStyle = getWorkbookCellStyle(workbookCell);
         const isStatusRow = worksheet.getCell(rowNumber, 1).text?.trim().toLowerCase() === "status";
@@ -462,7 +468,7 @@ async function loadHrWorkbook(id) {
   return workbook;
 }
 
-async function previewHrWorkbook({ id, filename, kind }, button) {
+async function previewHrWorkbook({ id, filename, kind, reportMonth }, button) {
   button.disabled = true;
   activeEmployeePreview = null;
   elements.saveWorkbookEdit.hidden = true;
@@ -473,7 +479,9 @@ async function previewHrWorkbook({ id, filename, kind }, button) {
   elements.workbookPreviewContent.replaceChildren();
   elements.workbookPreviewDialog.showModal();
   try {
-    renderWorkbookPreview(await loadHrWorkbook(id), { simplified: kind === "simplified" });
+    const workbook = await loadHrWorkbook(id);
+    if (kind === "detailed") await updatePaidLeaveBalances(workbook, reportMonth);
+    renderWorkbookPreview(workbook, { simplified: kind === "simplified" });
   } catch (error) {
     elements.workbookPreviewStatus.classList.add("message-error");
     elements.workbookPreviewStatus.textContent =
@@ -677,6 +685,7 @@ function appendEmployeeEditField(container, workbook, labelText, value, location
   addWorkbookCellLocation(input, workbook, location, mirrorLocation);
   field.append(label, input);
   container.append(field);
+  return input;
 }
 
 function appendEmployeeAttendanceInput(row, workbook, value, location, label) {
@@ -763,6 +772,57 @@ function appendWeekdayOffControls(container, employee, statusInputs) {
   container.append(controls);
 }
 
+function appendProbationSettings(container, employee, joiningDate) {
+  const section = createPreviewSection("Paid leave eligibility", "employee-table-section");
+  const label = document.createElement("label");
+  const employeeType = document.createElement("select");
+  employeeType.add(new Option("Permanent employee", "permanent"));
+  employeeType.add(new Option("Probation employee", "probation"));
+  const preview = activeEmployeePreview;
+  employeeType.value = preview.probationEnds[employee.personId] ? "probation" : "permanent";
+  label.append("Employee type ", employeeType);
+  const save = document.createElement("button");
+  save.type = "button";
+  save.className = "secondary-button";
+  save.textContent = "Save paid leave eligibility";
+  const status = document.createElement("p");
+  status.setAttribute("aria-live", "polite");
+  const describe = (endDate) => {
+    const april = firstPaidLeaveApril(endDate);
+    return april ? "Probation ends " + endDate + ". First paid-leave allowance: 1 April " + april.slice(0, 4) + "."
+      : "No probation date set. The regular April allowance applies.";
+  };
+  status.textContent = describe(preview.probationEnds[employee.personId]);
+  const showCalculatedDate = () => {
+    try {
+      status.textContent = describe(employeeType.value === "probation" ? probationEndFromJoiningDate(joiningDate.value.trim()) : null);
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+  joiningDate.addEventListener("input", showCalculatedDate);
+  employeeType.addEventListener("change", showCalculatedDate);
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      const { endDate } = await requestJson("/api/hr/paid-leave-probation/" + encodeURIComponent(employee.personId), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+        body: JSON.stringify({ joiningDate: employeeType.value === "probation" ? joiningDate.value.trim() : null }),
+      });
+      if (endDate) preview.probationEnds[employee.personId] = endDate;
+      else delete preview.probationEnds[employee.personId];
+      status.textContent = "Saved. " + describe(endDate) + " Reopen the preview to refresh the balance.";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+    }
+  });
+  section.append(label, save, status);
+  container.append(section);
+}
+
 function renderEmployeeEditForm(container, employee, workbook) {
   const profile = createPreviewSection("Editable employee details", "employee-table-section");
   const fields = document.createElement("div");
@@ -785,29 +845,24 @@ function renderEmployeeEditForm(container, employee, workbook) {
   );
   appendEmployeeEditField(fields, workbook, "Department", employee.department, employee.cellLocations.department);
   appendEmployeeEditField(fields, workbook, "Position", employee.position, employee.cellLocations.position);
-  appendEmployeeEditField(fields, workbook, "Joining date", employee.joiningDate, employee.cellLocations.joiningDate);
+  const location = employee.cellLocations.joiningDate;
+  const value = workbook.worksheets[0].getCell(location.row, location.column).value;
+  const joiningDate = appendEmployeeEditField(fields, workbook, "Joining date",
+    value instanceof Date ? value.toISOString().slice(0, 10) : employee.joiningDate, location);
   profile.append(fields);
   container.append(profile);
+  appendProbationSettings(container, employee, joiningDate);
 
   const summary = createPreviewSection("Calculated monthly totals", "employee-table-section");
   summary.append(createPreviewTable(
     "Calculated monthly totals",
     ["Measure", "Value"],
-    employeeSummaryRows(employee).filter(([label]) => label !== "Paid leaves remaining"),
+    employeeSummaryRows(employee),
   ));
-  const balanceFields = document.createElement("div");
-  balanceFields.className = "employee-balance-field";
-  appendEmployeeEditField(
-    balanceFields,
-    workbook,
-    "Paid leaves remaining",
-    employee.leaveBalance,
-    employee.cellLocations.leaveBalance,
-  );
-  const halfDayHelp = document.createElement("p");
-  halfDayHelp.className = "preview-status";
-  halfDayHelp.textContent = "An Approved half day deducts 0.5 from the paid leave balance when you save.";
-  summary.append(balanceFields, halfDayHelp);
+  const leaveHelp = document.createElement("p");
+  leaveHelp.className = "preview-status";
+  leaveHelp.textContent = "Paid leave is calculated from April through this report month. An approved half day uses 0.5 days.";
+  summary.append(leaveHelp);
   container.append(summary);
 
   const daily = createPreviewSection("Edit daily attendance", "employee-table-section");
@@ -893,7 +948,7 @@ function renderActiveEmployeePreview() {
   }
 }
 
-async function previewHrEmployees(id, filename, button) {
+async function previewHrEmployees({ id, filename, reportMonth }, button) {
   button.disabled = true;
   activeEmployeePreview = null;
   elements.saveWorkbookEdit.hidden = true;
@@ -906,6 +961,7 @@ async function previewHrEmployees(id, filename, button) {
 
   try {
     const workbook = await loadHrWorkbook(id);
+    const probationEnds = await updatePaidLeaveBalances(workbook, reportMonth);
     const employees = extractDetailedReportEmployees(workbook);
     if (employees.length === 0) throw new Error("No employee attendance records were found in this report.");
 
@@ -951,6 +1007,8 @@ async function previewHrEmployees(id, filename, button) {
     elements.workbookPreviewContent.append(body);
     activeEmployeePreview = {
       id,
+      reportMonth,
+      probationEnds,
       filename,
       workbook,
       employees,
@@ -1047,7 +1105,6 @@ async function saveWorkbookEdits() {
     "Checking annual paid-leave limits, recalculating totals, and saving…";
   try {
     const { workbook, id: workbookId } = activeEmployeePreview;
-    const before = extractDetailedReportEmployees(workbook);
     const cells = elements.workbookPreviewContent.querySelectorAll("[data-row][data-column]");
     for (const cell of cells) {
       const text = cell instanceof HTMLInputElement || cell instanceof HTMLSelectElement
@@ -1068,11 +1125,7 @@ async function saveWorkbookEdits() {
       }
     }
     recalculateWorkingDayTotals(workbook);
-    const { current, earlier } = await validateAnnualPaidLeaveLimits(workbook, workbookId);
-    for (const { employee, remaining } of approvedHalfDayBalanceUpdates(before, current, earlier)) {
-      const { row, column } = employee.cellLocations.leaveBalance;
-      workbook.worksheets[0].getCell(row, column).value = remaining;
-    }
+    await updatePaidLeaveBalances(workbook, activeEmployeePreview.reportMonth, { validate: true });
     const buffer = await workbook.xlsx.writeBuffer();
     await requestJson(`/api/hr/workbooks/${encodeURIComponent(workbookId)}`, {
       method: "PUT",
@@ -1098,14 +1151,13 @@ async function saveWorkbookEdits() {
   }
 }
 
-async function validateAnnualPaidLeaveLimits(workbook, workbookId) {
-  const records = await requestJson("/api/hr/workbooks");
-  const currentRecord = records.find((record) => record.id === workbookId);
-  if (!currentRecord || currentRecord.kind !== "detailed") {
-    throw new Error("The detailed report could not be identified for annual paid-leave validation.");
-  }
-
-  const financialYearStart = getFinancialYearStartYear(currentRecord.reportMonth);
+async function updatePaidLeaveBalances(workbook, reportMonth, { validate = false } = {}) {
+  const [records, closingBalances, probationEnds] = await Promise.all([
+    requestJson("/api/hr/workbooks"),
+    requestJson("/api/hr/paid-leave-closing-balances"),
+    requestJson("/api/hr/paid-leave-probation"),
+  ]);
+  const financialYearStart = getFinancialYearStartYear(reportMonth);
   const firstFinancialMonth = `${financialYearStart}-04`;
   const lastFinancialMonth = `${financialYearStart + 1}-03`;
   const reportsByMonth = new Map();
@@ -1113,7 +1165,7 @@ async function validateAnnualPaidLeaveLimits(workbook, workbookId) {
     if (
       record.kind !== "detailed" ||
       !/^\d{4}-(0[1-9]|1[0-2])$/.test(record.reportMonth) ||
-      record.reportMonth === currentRecord.reportMonth ||
+      record.reportMonth === reportMonth ||
       record.reportMonth < firstFinancialMonth ||
       record.reportMonth > lastFinancialMonth
     ) {
@@ -1132,11 +1184,20 @@ async function validateAnnualPaidLeaveLimits(workbook, workbookId) {
     employees: extractDetailedReportEmployees(await loadHrWorkbook(record.id)),
   })));
   const current = extractDetailedReportEmployees(workbook);
-  const violations = findAnnualPaidLeaveViolations(current, historicalReports.flatMap((report) => report.employees));
+  if (validate) {
+    const ineligible = current.find((employee) => firstPaidLeaveApril(probationEnds[employee.personId]) > reportMonth &&
+      employee.dailyAttendance.some((day) => hasPaidLeaveStatus(day.status)));
+    if (ineligible) throw new Error(`${ineligible.name} has paid leave before their first April allowance. Update the attendance status before saving.`);
+  }
+  const violations = validate ? findAnnualPaidLeaveViolations(current, historicalReports.flatMap((report) => report.employees)) : [];
   if (violations.length === 0) {
-    const earlier = historicalReports.filter((report) => report.month < currentRecord.reportMonth)
+    const earlier = historicalReports.filter((report) => report.month < reportMonth)
       .flatMap((report) => report.employees);
-    return { current, earlier };
+    for (const { employee, remaining } of calculatePaidLeaveBalances(current, earlier, reportMonth, closingBalances, probationEnds)) {
+      const { row, column } = employee.cellLocations.leaveBalance;
+      workbook.worksheets[0].getCell(row, column).value = remaining;
+    }
+    return probationEnds;
   }
 
   const yearLabel = `${financialYearStart}-${financialYearStart + 1}`;
@@ -1167,6 +1228,7 @@ async function createSimplifiedReport(record, button) {
   elements.hrWorkbooksSuccess.hidden = true;
   try {
     const detailedWorkbook = await loadHrWorkbook(record.id);
+    await updatePaidLeaveBalances(detailedWorkbook, record.reportMonth);
     const employees = extractDetailedReportEmployees(detailedWorkbook);
     const templateResponse = await fetch("/simplified-report-template.xlsx");
     if (!templateResponse.ok) {
@@ -1358,7 +1420,7 @@ async function applyWfhSync() {
   try {
     const summary = applyWfhWorkbookSync(activeWfhSync.workbook, activeWfhSync.preview, approvedKeys);
     if (summary.applied > 0 || summary.formatted > 0) {
-      await validateAnnualPaidLeaveLimits(activeWfhSync.workbook, activeWfhSync.record.id);
+      await updatePaidLeaveBalances(activeWfhSync.workbook, activeWfhSync.record.reportMonth, { validate: true });
       const buffer = await activeWfhSync.workbook.xlsx.writeBuffer();
       const blob = new Blob([buffer], {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1777,6 +1839,7 @@ async function generateWorkbook() {
     const templateWorkbook = new ExcelJS.Workbook();
     await templateWorkbook.xlsx.load(await response.arrayBuffer());
     const outputWorkbook = fillAttendanceTemplate(templateWorkbook, selectedAttendanceData);
+    await updatePaidLeaveBalances(outputWorkbook, selectedAttendanceData.period.fileMonth);
     const buffer = await outputWorkbook.xlsx.writeBuffer();
     const blob = new Blob([buffer], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

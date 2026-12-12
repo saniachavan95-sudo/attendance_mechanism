@@ -517,7 +517,9 @@ export function fillAttendanceTemplate(workbook, attendanceData) {
     const column = FIRST_DAY_COLUMN + dayIndex;
     const day = attendanceData.days[dayIndex] ?? null;
     sheet.getCell(6, column).value = day ? weekdayName(attendanceData.period.start.year, attendanceData.period.start.month, day) : null;
-    sheet.getCell(7, column).value = day;
+    const dayCell = sheet.getCell(7, column);
+    dayCell.value = day;
+    dayCell.numFmt = "0";
   }
   sheet.views = [{ state: "frozen", ySplit: 7, topLeftCell: "A8" }];
 

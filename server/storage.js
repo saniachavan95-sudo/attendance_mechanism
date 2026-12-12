@@ -33,6 +33,30 @@ function getDataDirectory() {
   return path.join(os.homedir(), ".local", "share", "daymark-attendance");
 }
 
+export async function readPaidLeaveClosingBalances() {
+  return readJsonFile(path.join(getDataDirectory(), "paid-leave-closing-balances.json"), []);
+}
+
+export async function readPaidLeaveProbation() {
+  return readJsonFile(path.join(getDataDirectory(), "paid-leave-probation.json"), {});
+}
+
+export function savePaidLeaveProbation(personId, endDate) {
+  const timestamp = typeof endDate === "string" ? Date.parse(endDate + "T00:00:00Z") : NaN;
+  if (endDate !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(endDate) || !Number.isFinite(timestamp) ||
+      new Date(timestamp).toISOString().slice(0, 10) !== endDate)) throw new TypeError("Enter a valid probation end date.");
+  return serializeWfhWrite(async () => {
+    const mappings = await listEmployeeMappings();
+    if (!mappings.some((row) => row.personId === personId && row.mappingStatus === "ACTIVE")) {
+      throw new TypeError("The employee must be in the active roster.");
+    }
+    const records = new Map(Object.entries(await readPaidLeaveProbation()));
+    if (endDate === null) records.delete(personId);
+    else records.set(personId, endDate);
+    await writeJsonAtomically(path.join(getDataDirectory(), "paid-leave-probation.json"), Object.fromEntries(records));
+  });
+}
+
 function getPaths() {
   const directory = getDataDirectory();
   return {

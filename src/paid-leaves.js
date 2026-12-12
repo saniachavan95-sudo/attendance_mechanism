@@ -110,3 +110,52 @@ export function findAnnualPaidLeaveViolations(currentEmployees, historicalEmploy
   }
   return violations;
 }
+
+export function probationEndFromJoiningDate(joiningDate) {
+  const timestamp = typeof joiningDate === "string" ? Date.parse(joiningDate + "T00:00:00Z") : NaN;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(joiningDate) || !Number.isFinite(timestamp) ||
+      new Date(timestamp).toISOString().slice(0, 10) !== joiningDate) {
+    throw new TypeError("Enter a valid joining date in YYYY-MM-DD format.");
+  }
+  const date = new Date(timestamp);
+  const day = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() + 7, 0);
+  date.setUTCDate(Math.min(day, date.getUTCDate()));
+  return date.toISOString().slice(0, 10);
+}
+
+export function firstPaidLeaveApril(probationEnd) {
+  if (!probationEnd) return null;
+  const year = Number(probationEnd.slice(0, 4));
+  return probationEnd <= `${year}-04-01` ? `${year}-04` : `${year + 1}-04`;
+}
+
+export function hasPaidLeaveStatus(status) {
+  const code = String(status ?? "").trim().toUpperCase();
+  return code === APPROVED_HALF_DAY || code === "DH" || Object.hasOwn(PAID_LEAVE_ALLOWANCES, code);
+}
+
+export function calculatePaidLeaveBalances(current, earlier, reportMonth, closingBalances = [], probationEnds = {}) {
+  const financialYear = getFinancialYearStartYear(reportMonth);
+  const latestById = new Map();
+  for (const balance of closingBalances) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(balance.month) || balance.month > reportMonth ||
+        getFinancialYearStartYear(balance.month) !== financialYear ||
+        !Number.isFinite(balance.remaining) || balance.remaining < 0 || balance.remaining > TOTAL_PAID_LEAVE_ALLOWANCE) continue;
+    if (!latestById.has(balance.personId) || latestById.get(balance.personId).month < balance.month) {
+      latestById.set(balance.personId, balance);
+    }
+  }
+  const employees = [...earlier, ...current];
+  const usage = paidLeaveUsage(employees.map((employee) => {
+    const closing = latestById.get(employee.personId);
+    if (!closing) return employee;
+    return { ...employee, dailyAttendance: (employee.dailyAttendance ?? []).filter((day) => day.date?.slice(0, 7) > closing.month) };
+  }));
+  return current.map((employee) => ({
+    employee,
+    remaining: firstPaidLeaveApril(probationEnds[employee.personId]) > reportMonth ? 0
+      : Math.max(0, (latestById.get(employee.personId)?.remaining ?? TOTAL_PAID_LEAVE_ALLOWANCE) - daysUsed(usage.get(employeeKey(employee)))),
+  }));
+}

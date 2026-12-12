@@ -1,3 +1,4 @@
+import { getWorkbookCellText } from "./workbook-preview.js";
 import { TOTAL_PAID_LEAVE_ALLOWANCE } from "./paid-leaves.js";
 import { applyCellFill } from "./workbook-styles.js";
 import {
@@ -55,6 +56,18 @@ function formattedCellText(sheet, row, column) {
   return cell.text?.trim() || cellText(cell.value);
 }
 
+export function reportDayNumber(value) {
+  if (value instanceof Date) {
+    const timestamp = value.getTime();
+    const serial = (timestamp - Date.UTC(1899, 11, 30)) / 86_400_000;
+    const day = serial >= 1 && serial <= 31 ? serial : value.getUTCDate();
+    return Number.isInteger(day) ? day : null;
+  }
+  const text = cellText(value);
+  const day = Number(text);
+  return /^\d{1,2}$/.test(text) && day >= 1 && day <= 31 ? day : null;
+}
+
 function reportDate(year, month, day) {
   if (!year || !month || !day) return String(day ?? "");
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
@@ -108,12 +121,12 @@ export function extractDetailedReportEmployees(workbook) {
       : nonNegativeNumber(rawLeaveBalance, `${name}'s Paid Leaves Remaining`);
     const dailyAttendance = Array.from({ length: totalDays }, (_, index) => {
       const column = FIRST_DAY_COLUMN + index;
-      const dayNumber = formattedCellText(sheet, 7, column) || String(index + 1);
+      const dayNumber = reportDayNumber(sheet.getCell(7, column).value) ?? (index + 1);
       return {
         date: reportDate(period?.year, period?.month, dayNumber),
         weekday: formattedCellText(sheet, 6, column),
-        checkIn: formattedCellText(sheet, checkInRow, column),
-        checkOut: formattedCellText(sheet, checkOutRow, column),
+        checkIn: getWorkbookCellText(sheet.getCell(checkInRow, column)),
+        checkOut: getWorkbookCellText(sheet.getCell(checkOutRow, column)),
         status: formattedCellText(sheet, statusRow, column),
       };
     });

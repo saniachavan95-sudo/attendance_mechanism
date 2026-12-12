@@ -1,4 +1,5 @@
 import dotenv from "dotenv";
+import { probationEndFromJoiningDate } from "../src/paid-leaves.js";
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -31,6 +32,9 @@ import {
   publishWorkbook,
   parseMeetCode,
   readMeetSetup,
+  readPaidLeaveClosingBalances,
+  readPaidLeaveProbation,
+  savePaidLeaveProbation,
   readRetiredEmployeeIds,
   readWfhSettings,
   readEmployeeSchedules,
@@ -1058,6 +1062,26 @@ app.post(
     });
     return res.status(201).json(workbookResponse(record));
   }),
+);
+
+app.get("/api/hr/paid-leave-probation", requireAuthentication, requireRole("hr"),
+  asyncRoute(async (_req, res) => res.json(await readPaidLeaveProbation())),
+);
+
+app.put("/api/hr/paid-leave-probation/:personId", requireAuthentication, requireRole("hr"), requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const joiningDate = req.body?.joiningDate;
+    const endDate = joiningDate === null ? null : probationEndFromJoiningDate(joiningDate);
+    await savePaidLeaveProbation(req.params.personId, endDate);
+    res.json({ endDate });
+  }),
+);
+
+app.get(
+  "/api/hr/paid-leave-closing-balances",
+  requireAuthentication,
+  requireRole("hr"),
+  asyncRoute(async (_req, res) => res.json(await readPaidLeaveClosingBalances())),
 );
 
 app.get(

@@ -11,7 +11,7 @@ npm install
 npm run setup:users
 ```
 
-Create one HR username/password and one admin username/password when prompted. Usernames are case-insensitive, must be different, and can contain 2-32 letters, numbers, dots, underscores, or hyphens. Passwords must be at least 12 characters. Passwords are hidden during entry and only password hashes are stored. There is no public registration.
+Create one HR username/password and one admin username/password when prompted. Usernames are case-insensitive, must be different, and can contain 2-32 letters, numbers, dots, underscores, or hyphens. Choose a password of up to 256 characters. Passwords are hidden during entry and only password hashes are stored. There is no public registration.
 
 To replace existing accounts, stop the app and run `npm run setup:users -- --reset`. This changes both login accounts and keeps saved workbooks.
 

@@ -111,8 +111,8 @@ test("extracts employee profile and all daily attendance fields for individual p
       dailyAttendance: {
         date: "2026-04-01",
         weekday: "Wednesday",
-        checkIn: "08:00",
-        checkOut: "17:00",
+        checkIn: "08:00 AM",
+        checkOut: "05:00 PM",
         status: "P",
       },
       cellLocations: {

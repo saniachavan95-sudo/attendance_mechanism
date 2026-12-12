@@ -65,10 +65,11 @@ async function collectAccount(role) {
 
   let password = "";
   let confirmation = "";
-  while (password.length < 12 || password !== confirmation) {
-    password = await promptSecret(`${label} password (minimum 12 characters): `);
+  while (!password || password.length > 256 || password !== confirmation) {
+    password = await promptSecret(`${label} password: `);
     confirmation = await promptSecret("Confirm password: ");
-    if (password.length < 12) process.stdout.write("Use at least 12 characters.\n");
+    if (!password) process.stdout.write("Enter a password.\n");
+    else if (password.length > 256) process.stdout.write("Use no more than 256 characters.\n");
     else if (password !== confirmation) process.stdout.write("Passwords did not match. Try again.\n");
   }
 

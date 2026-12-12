@@ -2,7 +2,7 @@ DAYMARK ATTENDANCE - WINDOWS SHARED HOST
 
 1. Extract the complete ZIP on the Windows PC that will host Daymark.
 2. Double-click Setup-Daymark-Accounts.bat once to create an HR account and an
-   admin account. Use passwords of at least 12 characters.
+   admin account. Choose a password for each account.
 3. Double-click Start-Daymark.bat. It starts Daymark and opens the host browser.
 4. Keep the Daymark Attendance Server window open and the host PC awake.
    Other devices on your trusted network can open the address shown in that
@@ -23,9 +23,9 @@ No browser extension is needed.
 Use the header theme button to switch between light and dark mode. The choice is
 remembered in the browser on that device.
 
-Detailed attendance reports stay HR-only. In the report's Edit view, HR enters
-each employee's Paid Leaves Remaining value, creates a separate simplified
-report, and publishes only that simplified report for admin access.
+Detailed attendance reports stay HR-only. Paid leave balances are calculated
+automatically from April through the report month. HR can create and publish a
+separate simplified report for admin access.
 
 NETWORK SECURITY
 This package uses unencrypted HTTP for a trusted private network. Allow access

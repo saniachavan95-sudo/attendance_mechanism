@@ -55,7 +55,7 @@ async function signIn(baseUrl, username, password, rememberMe = false) {
 test("enforces HR/admin access and stores downloadable workbooks", async (t) => {
   const dataDirectory = await mkdtemp(path.join(os.tmpdir(), "daymark-api-test-"));
   const port = await getAvailablePort();
-  const hrPassword = "hr-test-password-123";
+  const hrPassword = "x";
   const adminPassword = "admin-test-password-456";
   const users = [
     { username: "hr.test", role: "hr", passwordHash: await hashPassword(hrPassword) },
