@@ -362,22 +362,6 @@
   font-size: 26px;
 }
 
-.wfh-fold > summary {
-  padding: 17px 19px;
-  color: var(--ink);
-  cursor: pointer;
-  font-weight: 700;
-}
-
-.wfh-fold-body {
-  border-top: 1px solid var(--border);
-  padding: 0 0 10px;
-}
-
-.wfh-fold-body > .wfh-form-panel + .wfh-form-panel {
-  border-top: 1px solid var(--border);
-}
-
 #wfh-meet-preview-form {
   margin-top: 14px;
 }
@@ -671,4 +655,88 @@
     padding: 16px;
   }
 }
+
+
+
+.wfh-meet-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.wfh-meet-status-active {
+  color: #14532d;
+  background: #dcfce7;
+}
+
+.wfh-meet-status-left {
+  color: #991b1b;
+  background: #fee2e2;
+}
+
+#wfh-meet-results {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+#wfh-meet-results .workbooks-table {
+  width: 100%;
+  min-width: 960px;
+  border-collapse: collapse;
+}
+
+#wfh-meet-results th,
+#wfh-meet-results td {
+  padding: 10px 12px;
+  border-inline-end: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+#wfh-meet-results th:last-child,
+#wfh-meet-results td:last-child {
+  border-inline-end: 0;
+}
+
+#wfh-meet-results thead th {
+  background: #243846;
+  color: #fff;
+  text-align: left;
+}
+
+#wfh-meet-results tbody tr:nth-child(even) {
+  background: var(--surface-soft);
+}
+
+#wfh-meet-results tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.wfh-meet-sessions summary {
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wfh-meet-sessions ol {
+  margin: 8px 0 0;
+  padding-inline-start: 1.3em;
+}
+
+.wfh-meet-sessions li + li {
+  margin-top: 6px;
+}
+
+#wfh-meet-results th,
+#wfh-meet-results td {
+  vertical-align: middle;
+}
+
+#wfh-meet-results td.wfh-registered-email {
+  min-width: 10rem;
+  overflow-wrap: anywhere;
+}
+
+
 

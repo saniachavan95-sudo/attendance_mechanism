@@ -152,10 +152,22 @@
               </section>
               <section class="panel hr-overview-roster" aria-labelledby="hr-overview-roster-title">
                 <h2 id="hr-overview-roster-title">WFH employee roster</h2>
+                <details id="hr-roster-add" class="wfh-testing">
+                  <summary>Add employee</summary>
+                  <form id="hr-roster-add-form" class="wfh-form">
+                    <label>Biometric Person ID <input name="personId" maxlength="128" required /></label>
+                    <label>Full name <input name="employeeName" maxlength="160" required /></label>
+                    <label>Joining date <input name="joiningDate" type="date" required /></label>
+                    <label>Employee type <select name="employeeType" required><option value="">Select type</option><option value="permanent">Permanent employee</option><option value="probation">Probation employee</option></select></label>
+                    <button class="primary-button" type="submit">Save employee</button>
+                  </form>
+                </details>
+                <p id="hr-roster-add-status" class="wfh-help" role="status" hidden></p>
+
                 <p id="hr-overview-roster-empty" class="wfh-help" hidden>No employees in the roster.</p>
                 <div id="hr-overview-roster-table" class="table-wrap" hidden>
                   <table class="workbooks-table">
-                    <thead><tr><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Google Meet</th><th scope="col">WFH</th></tr></thead>
+                    <thead><tr><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Joining date</th><th scope="col">Employee type</th><th scope="col">Probation end</th><th scope="col">Google user ID</th><th scope="col">Google Meet</th><th scope="col">WFH</th></tr></thead>
                     <tbody id="hr-overview-roster-rows"></tbody>
                   </table>
                 </div>
@@ -310,7 +322,7 @@
 
               <section id="wfh-meet-import" class="panel wfh-form-panel" aria-labelledby="wfh-meet-title" tabindex="-1" hidden>
                 <h3 id="wfh-meet-title">Import Google Meet attendance</h3>
-                <p class="wfh-help">Review join and leave times for a date range, then save eligible attendance.</p>
+                <p class="wfh-help">For dates including today, this table refreshes every minute while open.</p>
                 <details id="wfh-meet-setup" class="wfh-testing" open>
                   <summary>Google Meet setup</summary>
                   <form id="wfh-meet-setup-form" class="wfh-form">
@@ -334,7 +346,7 @@
                   <label>From date <input id="wfh-meet-from" type="date" required /></label>
                   <label>To date <input id="wfh-meet-to" type="date" required /></label>
                   <div class="wfh-form-actions">
-                    <button class="primary-button" type="submit">Preview Google Meet</button>
+                    <button class="primary-button" type="submit">Refresh Google Meet</button>
                   </div>
                 </form>
                 <p id="wfh-meet-status" class="wfh-help" role="status"></p>
@@ -346,7 +358,7 @@
                 </div>
                 <div id="wfh-meet-results" class="table-wrap" hidden>
                   <table class="workbooks-table">
-                    <thead><tr><th>Employee</th><th>Joined as (Google Meet)</th><th>Attendance date</th><th>First join (IST)</th><th>Last leave (IST)</th><th>Sessions</th><th>Tracked camera off</th><th>Save status</th></tr></thead>
+                    <thead><tr><th>Employee</th><th>Joined as (Google Meet)</th><th>Attendance date</th><th>First join (IST)</th><th>Last leave (IST)</th><th>Meet status</th><th>Sessions</th><th>Total time in Meet</th><th>Tracked camera off</th><th>Save status</th></tr></thead>
                     <tbody id="wfh-meet-rows"></tbody>
                   </table>
                 </div>
@@ -357,37 +369,25 @@
                 </form>
               </section>
 
-              <details id="wfh-advanced-settings" class="panel wfh-fold" hidden>
-                <summary>Advanced settings</summary>
-                <div class="wfh-fold-body">
-                  <div class="wfh-form-panel">
-                    <p id="wfh-camera-status" class="wfh-help">Live camera monitoring is off.</p>
-                    <form id="wfh-settings-form" class="wfh-form">
-                      <label>Configured attendance provider <select id="wfh-provider"><option value="DAYMARK_MANUAL">Daymark HR entry</option><option value="GOOGLE_MEET" disabled>Google Meet (use the attendance preview above)</option></select></label>
-                      <label>Daily camera OFF allowance (minutes) <input id="wfh-allowance" type="number" min="0" max="1440" step="1" required /></label>
-                      <label class="wfh-checkbox"><input id="wfh-notifications-enabled" type="checkbox" /> Save camera allowance exceedances</label>
-                      <label>Data retention (days) <input id="wfh-retention" type="number" min="1" max="3650" required /></label>
-                      <button class="primary-button" type="submit">Save settings</button>
-                    </form>
-                    <dl id="wfh-settings-status" class="wfh-settings-status"></dl>
-                    <form id="wfh-camera-team-form" class="wfh-form">
-                      <h3>Employee camera monitoring</h3>
-                      <p class="wfh-help">Generate one private code per employee. The code expires in 20 minutes after issue.</p>
-                      <label>WFH employee <select id="wfh-camera-team-person" required></select></label>
-                      <button id="wfh-camera-team-issue" class="secondary-button" type="submit">Create enrollment code</button>
-                      <button id="wfh-camera-team-revoke" class="secondary-button" type="button">Revoke enrollment</button>
-                      <label id="wfh-camera-team-code-label" hidden>Copy this code into the employee’s extension <textarea id="wfh-camera-team-code" readonly></textarea></label>
-                    </form>
-                    <form id="wfh-camera-test-form" class="wfh-form">
-                      <h3>Local camera notification test</h3>
-                      <p class="wfh-help">Pair Chrome on this PC for a 20-minute test. Use this to check the browser connection. Employee camera totals appear in the Meet attendance table.</p>
-                      <label>Test employee Person ID <input id="wfh-camera-test-person" required /></label>
-                      <button class="secondary-button" type="submit">Create pairing code</button>
-                      <button id="wfh-camera-test-stop" class="secondary-button" type="button">Stop test</button>
-                      <label id="wfh-camera-test-code-label" hidden>Copy this pairing code into the extension <textarea id="wfh-camera-test-code" readonly></textarea></label>
-                    </form>
-                  </div>
-                </div>
+              <details id="wfh-advanced-settings" class="panel wfh-form-panel wfh-testing" aria-labelledby="wfh-advanced-settings-title" hidden>
+                <summary id="wfh-advanced-settings-title">Advanced settings</summary>
+                <p id="wfh-camera-status" class="wfh-help">Live camera monitoring is off.</p>
+                <button id="wfh-settings-edit" class="secondary-button" type="button" aria-controls="wfh-settings-form" aria-expanded="false">Edit settings</button>
+                <form id="wfh-settings-form" class="wfh-form" hidden>
+                  <label>Configured attendance provider <select id="wfh-provider"><option value="DAYMARK_MANUAL">Daymark HR entry</option><option value="GOOGLE_MEET" disabled>Google Meet (use the attendance preview above)</option></select></label>
+                  <label>Daily camera OFF allowance (minutes) <input id="wfh-allowance" type="number" min="0" max="1440" step="1" required /></label>
+                  <label class="wfh-checkbox"><input id="wfh-notifications-enabled" type="checkbox" /> Save camera allowance exceedances</label>
+                  <label>Data retention (days) <input id="wfh-retention" type="number" min="1" max="3650" required /></label>
+                  <button class="primary-button" type="submit">Save settings</button>
+                </form>
+                <form id="wfh-camera-team-form" class="wfh-form">
+                  <h3>Employee camera monitoring</h3>
+                  <p class="wfh-help">Generate one private code per employee. The code expires in 20 minutes after issue.</p>
+                  <label>WFH employee <select id="wfh-camera-team-person" required></select></label>
+                  <button id="wfh-camera-team-issue" class="secondary-button" type="submit">Create enrollment code</button>
+                  <button id="wfh-camera-team-revoke" class="secondary-button" type="button">Revoke enrollment</button>
+                  <label id="wfh-camera-team-code-label" hidden>Copy this code into the employee’s extension <textarea id="wfh-camera-team-code" readonly></textarea></label>
+                </form>
               </details>
 
             </section>

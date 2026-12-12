@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { probationEndFromJoiningDate } from "../src/paid-leaves.js";
 import { normalizedMeetName } from "./google-meet-preview.js";
 import { validateMeetDesktopClient } from "./meet-desktop-auth.js";
 
@@ -38,7 +39,13 @@ export async function readPaidLeaveClosingBalances() {
 }
 
 export async function readPaidLeaveProbation() {
-  return readJsonFile(path.join(getDataDirectory(), "paid-leave-probation.json"), {});
+  const [mappings, overrides] = await Promise.all([
+    listEmployeeMappings(),
+    readJsonFile(path.join(getDataDirectory(), "paid-leave-probation.json"), {}),
+  ]);
+  const dates = Object.fromEntries(mappings.filter((row) => row.employeeType === "probation")
+    .map((row) => [row.personId, probationEndFromJoiningDate(row.joiningDate)]));
+  return { ...dates, ...overrides };
 }
 
 export function savePaidLeaveProbation(personId, endDate) {
@@ -50,10 +57,33 @@ export function savePaidLeaveProbation(personId, endDate) {
     if (!mappings.some((row) => row.personId === personId && row.mappingStatus === "ACTIVE")) {
       throw new TypeError("The employee must be in the active roster.");
     }
-    const records = new Map(Object.entries(await readPaidLeaveProbation()));
-    if (endDate === null) records.delete(personId);
-    else records.set(personId, endDate);
-    await writeJsonAtomically(path.join(getDataDirectory(), "paid-leave-probation.json"), Object.fromEntries(records));
+    const file = path.join(getDataDirectory(), "paid-leave-probation.json");
+    const records = new Map(Object.entries(await readJsonFile(file, {})));
+    records.set(personId, endDate);
+    await writeJsonAtomically(file, Object.fromEntries(records));
+  });
+}
+
+export async function readRegisteredMeetEmails() {
+  const records = await readJsonFile(path.join(getDataDirectory(), "registered-meet-emails.json"), []);
+  return new Map(records.map(({ personId, email }) => [personId, email]));
+}
+
+export function saveRegisteredMeetEmail(personId, email) {
+  if (typeof email !== "string" || email.length > 254 ||
+      (email !== "" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    throw new TypeError("Enter a valid email address.");
+  }
+  return serializeWfhWrite(async () => {
+    const mappings = await listEmployeeMappings();
+    if (!mappings.some((row) => row.personId === personId && row.mappingStatus === "ACTIVE")) {
+      throw new TypeError("Select an active roster employee.");
+    }
+    const emails = await readRegisteredMeetEmails();
+    if (email) emails.set(personId, email);
+    else emails.delete(personId);
+    const records = [...emails].map(([personId, email]) => ({ personId, email }));
+    await writeJsonAtomically(path.join(getDataDirectory(), "registered-meet-emails.json"), records);
   });
 }
 
@@ -340,11 +370,18 @@ function validateMappingInput(value) {
   assertKeys(
     value,
     ["personId", "employeeName", "wfhTrackingEnabled"],
-    ["externalIdentityRef", "department", "mappingStatus"],
+    ["externalIdentityRef", "department", "mappingStatus", "joiningDate", "employeeType"],
     "The employee mapping",
   );
   const externalIdentityRef = value.externalIdentityRef ?? null;
+  const profile = {};
+  if (value.joiningDate !== undefined || value.employeeType !== undefined) {
+    if (!["permanent", "probation"].includes(value.employeeType)) throw new TypeError("Select an employee type.");
+    probationEndFromJoiningDate(value.joiningDate);
+    Object.assign(profile, { joiningDate: value.joiningDate, employeeType: value.employeeType });
+  }
   return {
+    ...profile,
     personId: validatedText(value.personId, "The employee person ID", 128),
     employeeName: validatedText(value.employeeName, "The employee name", 160),
     externalIdentityRef: externalIdentityRef === null
@@ -364,7 +401,7 @@ function validateStoredMapping(value) {
     [
       "personId", "employeeName", "externalIdentityRef", "wfhTrackingEnabled", "createdAt", "updatedAt",
     ],
-    ["department", "mappingStatus"],
+    ["department", "mappingStatus", "joiningDate", "employeeType"],
     "The stored employee mapping",
   );
   const fields = validateMappingInput({
@@ -373,6 +410,8 @@ function validateStoredMapping(value) {
     externalIdentityRef: value.externalIdentityRef,
     department: value.department,
     mappingStatus: value.mappingStatus,
+    joiningDate: value.joiningDate,
+    employeeType: value.employeeType,
     wfhTrackingEnabled: value.wfhTrackingEnabled,
   });
   if (
@@ -812,6 +851,9 @@ export async function createEmployeeMapping(mapping) {
   return serializeWfhWrite(async () => {
     const paths = getPaths();
     const records = await readWfhCollection(paths.employeeMappings, validateStoredMapping, "employee mapping");
+    if ((await readRetiredEmployeeIds()).includes(fields.personId)) {
+      throw new TypeError("This Person ID belongs to a removed employee.");
+    }
     if (records.some((item) =>
       item.personId === fields.personId ||
       (fields.externalIdentityRef !== null && item.externalIdentityRef === fields.externalIdentityRef)

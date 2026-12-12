@@ -1,7 +1,12 @@
+import { dailyMeetSeconds, meetSessionInterval } from "./meet-duration.js";
+
 const byId = (id) => document.getElementById(id);
 let csrfToken = "";
 let state = null;
 let initialized = false;
+let meetConnected = false;
+let startMeetRefresh = () => {};
+let clearMeetReview = () => {};
 
 function message(element, text, isError = false) {
   element.textContent = text;
@@ -55,11 +60,62 @@ function formatTime(value) {
     : date.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short", hour12: true });
 }
 
+function formatMeetDate(value) {
+  const [year, month, day] = value.split("-");
+  return day + "/" + month + "/" + year.slice(-2);
+}
+
+const meetClock = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Kolkata",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: true,
+});
+
+function formatMeetClock(value) {
+  if (!value) return "Pending";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Unknown" : meetClock.format(date);
+}
+
 function durationLabel(seconds) {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const remaining = seconds % 60;
   return `${hours}h ${minutes}m ${remaining}s`;
+}
+
+function makeMeetSessionsCell(entry, expandedSessions, liveThrough) {
+  const cell = document.createElement("td");
+  if (!entry.sessions?.length) {
+    cell.textContent = String(entry.sessionCount);
+    return cell;
+  }
+
+  const details = document.createElement("details");
+  details.className = "wfh-meet-sessions";
+  details.dataset.sessionKey = JSON.stringify([entry.personId, entry.attendanceDate]);
+  details.open = expandedSessions.has(details.dataset.sessionKey);
+  const summary = document.createElement("summary");
+  summary.textContent = entry.sessionCount + (entry.sessionCount === 1 ? " session" : " sessions");
+  const list = document.createElement("ol");
+  for (const session of entry.sessions) {
+    const item = document.createElement("li");
+    const joined = document.createElement("div");
+    joined.textContent = "Joined " + formatTime(session.checkInAt);
+    const left = document.createElement("div");
+    left.textContent = session.checkOutAt ? "Left " + formatTime(session.checkOutAt) : "Leave time pending";
+    const duration = document.createElement("div");
+    const interval = meetSessionInterval(session, liveThrough);
+    duration.textContent = interval
+      ? "Duration: " + durationLabel(Math.floor((interval.end - interval.start) / 1000)) + (session.checkOutAt ? "" : " so far")
+      : "Duration pending";
+    item.append(joined, left, duration);
+    list.append(item);
+  }
+  details.append(summary, list);
+  cell.append(details);
+  return cell;
 }
 
 function makeCell(value) {
@@ -89,8 +145,13 @@ function renderMappings() {
     row.append(
       makeCell(mapping.personId),
       makeCell(mapping.employeeName),
+      makeCell(mapping.joiningDate ? formatMeetDate(mapping.joiningDate) : null),
+      makeCell(mapping.probationEndDate ? "Probation employee" : "Permanent employee"),
+      makeCell(mapping.probationEndDate ? formatMeetDate(mapping.probationEndDate) : null),
+      makeCell(mapping.externalIdentityRef),
       makeCell(mapping.externalIdentityRef ? "Linked" : "Unlinked"),
       makeCell(mapping.mappingStatus === "ACTIVE" && mapping.wfhTrackingEnabled ? "Enabled" : "Inactive"),
+
     );
     rows.append(row);
   }
@@ -115,19 +176,6 @@ function renderSettings() {
   const monitoring = connected ? `${connected} connected` : state.cameraTest?.connected ? "Connected (local test)" : state.cameraTest?.active
     ? "Waiting for Chrome and Meet" : "Live camera monitoring is off.";
   byId("wfh-camera-status").textContent = monitoring;
-  const fields = [
-    ["WFH integration", "Enabled for local HR entry"],
-    ["Monitoring connection", monitoring],
-    ["Last successful synchronization", formatTime(state.settings.lastSuccessfulSynchronizationAt)],
-  ];
-  const list = byId("wfh-settings-status");
-  list.replaceChildren(...fields.flatMap(([label, value]) => {
-    const term = document.createElement("dt");
-    term.textContent = label;
-    const detail = document.createElement("dd");
-    detail.textContent = value;
-    return [term, detail];
-  }));
 }
 
 function render() {
@@ -162,6 +210,9 @@ async function mutate(operation, successText = "", errorId = "wfh-error") {
 }
 
 function renderMeetConnection({ connected, staysLinked }) {
+  const wasConnected = meetConnected;
+  meetConnected = Boolean(connected);
+  if (meetConnected && !wasConnected) startMeetRefresh();
   byId("hr-overview-meet").textContent = connected ? "Connected" : "Not connected";
   const link = byId("wfh-meet-sign-in");
   const button = byId("wfh-meet-connect");
@@ -213,7 +264,7 @@ function showDashboardSection(focus = false) {
     if (section === target) link.setAttribute("aria-current", "location");
     else link.removeAttribute("aria-current");
   }
-  if (target instanceof HTMLDetailsElement) target.open = true;
+  if (target instanceof HTMLDetailsElement && target.id !== "wfh-advanced-settings") target.open = true;
   if (focus) {
     const focusTarget = target instanceof HTMLDetailsElement ? target.querySelector("summary") : target;
     focusTarget.focus({ preventScroll: true });
@@ -222,6 +273,29 @@ function showDashboardSection(focus = false) {
 }
 
 function initializeHandlers() {
+  const addEmployee = byId("hr-roster-add-form");
+  const addStatus = byId("hr-roster-add-status");
+  addEmployee.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = addEmployee.querySelector('button[type="submit"]');
+    const fields = Object.fromEntries(new FormData(addEmployee));
+    button.disabled = true;
+    message(addStatus, "");
+    try {
+      const employee = await requestJson("/api/hr/employee-mappings", postOptions({
+        ...fields, personId: fields.personId.trim(), employeeName: fields.employeeName.trim(),
+        wfhTrackingEnabled: true,
+      }));
+      addEmployee.reset();
+      byId("hr-roster-add").open = false;
+      await refreshWfhRoster();
+      message(addStatus, employee.employeeName + " added to the roster.");
+    } catch (error) {
+      message(addStatus, error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
   window.addEventListener("hashchange", () => showDashboardSection(true));
   byId("hr-dashboard").addEventListener("click", (event) => {
     const link = event.target.closest("a[href^='#']");
@@ -295,9 +369,7 @@ function initializeHandlers() {
   });
   const meetFrom = byId("wfh-meet-from");
   const meetTo = byId("wfh-meet-to");
-  const [year, month] = todayInIndia().split("-").map(Number);
-  meetFrom.value = new Date(Date.UTC(year, month - 2, 1)).toISOString().slice(0, 10);
-  meetTo.value = new Date(Date.UTC(year, month - 1, 0)).toISOString().slice(0, 10);
+  meetFrom.value = meetTo.value = todayInIndia();
   const meetForm = byId("wfh-meet-preview-form");
   const meetRows = byId("wfh-meet-rows");
   const meetResults = byId("wfh-meet-results");
@@ -311,9 +383,13 @@ function initializeHandlers() {
   let reviewVersion = 0;
   let meetPreviewId = null;
   let savingMeet = false;
+  let refreshingMeet = false;
+  let reloadPending = false;
+  const canRefreshMeet = () => csrfToken && meetConnected && !document.hidden &&
+    !byId("hr-view").hidden && !byId("wfh-meet-import").hidden;
   const eligibleRows = new Map();
   const updateSaveButton = () => {
-    saveButton.disabled = savingMeet || !meetPreviewId || !eligibleRows.size;
+    saveButton.disabled = savingMeet || refreshingMeet || !meetPreviewId || !eligibleRows.size;
     saveButton.textContent = eligibleRows.size
       ? "Save all eligible attendance (" + eligibleRows.size + ")" : "Save all eligible attendance";
   };
@@ -342,19 +418,25 @@ function initializeHandlers() {
     previewStatus.textContent = "";
     updateSaveButton();
   };
-  meetForm.addEventListener("input", resetMeetReview);
-  meetForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    resetMeetReview();
+  clearMeetReview = resetMeetReview;
+  const refreshMeet = async (manual = false) => {
+    if ((!manual && !canRefreshMeet()) || savingMeet) return;
+    if (refreshingMeet) {
+      reloadPending = true;
+      return;
+    }
+    if (!meetFrom.value || !meetTo.value) return;
     const version = reviewVersion;
     if (meetFrom.value > meetTo.value) {
       previewStatus.textContent = "From date must be on or before To date.";
-      meetFrom.focus();
+      if (manual) meetFrom.focus();
       return;
     }
     const buttons = meetForm.querySelectorAll("button");
     buttons.forEach((button) => { button.disabled = true; });
-    previewStatus.textContent = "Loading preview…";
+    refreshingMeet = true;
+    updateSaveButton();
+    if (meetResults.hidden) previewStatus.textContent = "Loading Google Meet attendance…";
     try {
       const preview = await requestJson("/api/hr/wfh/meet-preview", postOptions({
         fromDate: meetFrom.value,
@@ -362,23 +444,42 @@ function initializeHandlers() {
         sample: false,
       }));
       if (version !== reviewVersion) return;
-      void refreshMeetConnection();
+      const selectedEmployee = employeeFilter.value;
+      const expandedSessions = new Set([...meetRows.querySelectorAll(".wfh-meet-sessions[open]")]
+        .map((details) => details.dataset.sessionKey));
+      meetRows.replaceChildren();
+      employeeFilter.replaceChildren(new Option("All employees", ""));
+      eligibleRows.clear();
       meetPreviewId = preview.previewId;
       const employeesInPreview = new Map();
+      const today = todayInIndia();
+      const refreshedAt = Date.now();
       for (const entry of preview.rows) {
+        const liveThrough = entry.attendanceDate === today ? refreshedAt : undefined;
+        const totalSeconds = dailyMeetSeconds(entry.sessions ?? [], entry.attendanceDate, liveThrough);
+        const totalLabel = totalSeconds === null ? "Pending" : durationLabel(totalSeconds);
+        const hasOpenSession = entry.sessions?.some((session) => !session.checkOutAt);
         const row = document.createElement("tr");
         const employeeLabel = entry.personId ? entry.employeeName + " (" + entry.personId + ")" : "Unmapped";
         row.dataset.employeeFilter = entry.personId ? "employee:" + entry.personId : "unmapped";
         if (entry.personId) employeesInPreview.set(row.dataset.employeeFilter, employeeLabel);
         const status = makeCell(entry.blockedReason ?? "Ready to save");
         if (!entry.blockedReason) eligibleRows.set(entry.personId + ":" + entry.attendanceDate, status);
+        const statusLabel = document.createElement("span");
+        statusLabel.textContent = entry.checkOutAt ? "Left" : entry.attendanceDate === today ? "In Meet" : "Leave not reported";
+        if (entry.checkOutAt) statusLabel.className = "wfh-meet-status wfh-meet-status-left";
+        else if (entry.attendanceDate === today) statusLabel.className = "wfh-meet-status wfh-meet-status-active";
+        const meetStatus = document.createElement("td");
+        meetStatus.append(statusLabel);
         row.append(
           makeCell(employeeLabel),
           makeCell(entry.meetDisplayName || "Name unavailable"),
-          makeCell(entry.attendanceDate),
-          makeCell(formatTime(entry.checkInAt)),
-          makeCell(formatTime(entry.checkOutAt)),
-          makeCell(String(entry.sessionCount)),
+          makeCell(formatMeetDate(entry.attendanceDate)),
+          makeCell(formatMeetClock(entry.checkInAt)),
+          makeCell(formatMeetClock(entry.checkOutAt)),
+          meetStatus,
+          makeMeetSessionsCell(entry, expandedSessions, liveThrough),
+          makeCell(hasOpenSession && totalSeconds !== null ? totalLabel + (liveThrough ? " so far" : " recorded") : totalLabel),
           makeCell(entry.cameraOffSeconds == null ? "No camera data" : durationLabel(entry.cameraOffSeconds)),
           status,
         );
@@ -390,6 +491,7 @@ function initializeHandlers() {
       meetResults.hidden = preview.rows.length === 0;
       filterPanel.hidden = meetResults.hidden;
       approvalForm.hidden = eligibleRows.size === 0;
+      if (employeesInPreview.has(selectedEmployee)) employeeFilter.value = selectedEmployee;
       filterMeetRows();
       const skipped = preview.skippedParticipants
         ? " Skipped " + preview.skippedParticipants + " participant record(s) without a usable Google identity."
@@ -399,7 +501,7 @@ function initializeHandlers() {
       if (preview.autoLinkedEmployees) void refreshWfhRoster();
       previewStatus.textContent = "Google Meet. " +
         (preview.rows.length ? preview.rows.length + " rows in preview." : "No sessions matched employee names in this date range.") +
-        " No attendance saved yet." + linked + skipped +
+        " Last refreshed at " + formatTime(new Date().toISOString()) + "." + linked + skipped +
         " Google Meet keeps conference records for 30 days after each call.";
     } catch (error) {
       if (version === reviewVersion) {
@@ -407,12 +509,33 @@ function initializeHandlers() {
         void refreshMeetConnection();
       }
     } finally {
+      refreshingMeet = false;
       buttons.forEach((button) => { button.disabled = false; });
+      updateSaveButton();
+      if (reloadPending) {
+        reloadPending = false;
+        startMeetRefresh();
+      }
     }
+  };
+  startMeetRefresh = () => { void refreshMeet(); };
+  meetForm.addEventListener("change", () => {
+    resetMeetReview();
+    startMeetRefresh();
   });
+  meetForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void refreshMeet(true);
+  });
+  window.addEventListener("hashchange", startMeetRefresh);
+  document.addEventListener("visibilitychange", startMeetRefresh);
+  window.setInterval(() => {
+    const today = todayInIndia();
+    if (meetFrom.value <= today && meetTo.value >= today && !refreshingMeet) startMeetRefresh();
+  }, 60_000);
   approvalForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!meetPreviewId || !eligibleRows.size || savingMeet) return;
+    if (!meetPreviewId || !eligibleRows.size || savingMeet || refreshingMeet) return;
     savingMeet = true;
     saveButton.disabled = true;
     employeeFilter.disabled = true;
@@ -445,7 +568,19 @@ function initializeHandlers() {
       updateSaveButton();
     }
   });
-  byId("wfh-settings-form").addEventListener("submit", async (event) => {
+  const settingsEdit = byId("wfh-settings-edit");
+  const settingsForm = byId("wfh-settings-form");
+  const showSettingsForm = (editing) => {
+    settingsForm.hidden = !editing;
+    settingsEdit.setAttribute("aria-expanded", String(editing));
+    settingsEdit.textContent = editing ? "Cancel edit" : "Edit settings";
+  };
+  settingsEdit.addEventListener("click", () => {
+    const editing = settingsForm.hidden;
+    if (!editing && state) renderSettings();
+    showSettingsForm(editing);
+  });
+  settingsForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const allowanceMinutes = Number(byId("wfh-allowance").value);
     if (!Number.isInteger(allowanceMinutes) || allowanceMinutes < 0 || allowanceMinutes > 1440) {
@@ -459,6 +594,7 @@ function initializeHandlers() {
         hrCameraOffThresholdNotificationsEnabled: byId("wfh-notifications-enabled").checked,
         dataRetentionDays: Number(byId("wfh-retention").value),
       }));
+      showSettingsForm(false);
     }, "WFH settings saved.");
   });
   const clearEnrollmentCode = () => {
@@ -483,26 +619,6 @@ function initializeHandlers() {
     clearEnrollmentCode();
     await mutate(() => requestJson("/api/hr/wfh/camera-team/revoke", postOptions({ personId: select.value })), "Camera enrollment revoked.");
   });
-  byId("wfh-camera-test-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    byId("wfh-camera-test-code-label").hidden = true;
-    byId("wfh-camera-test-code").value = "";
-    await mutate(async () => {
-      const pairing = await requestJson("/api/hr/wfh/camera-test", postOptions({
-        personId: byId("wfh-camera-test-person").value.trim(),
-      }));
-      byId("wfh-camera-test-code").value = JSON.stringify(pairing);
-      byId("wfh-camera-test-code-label").hidden = false;
-    });
-  });
-  byId("wfh-camera-test-stop").addEventListener("click", async () => {
-    await mutate(async () => {
-      await requestJson("/api/hr/wfh/camera-test/stop", postOptions({}));
-      byId("wfh-camera-test-code").value = "";
-      byId("wfh-camera-test-code-label").hidden = true;
-    });
-  });
-
 }
 
 async function refreshMeetConnection() {
@@ -534,6 +650,8 @@ export async function initializeWfhInterface(token) {
 
 export function resetWfhInterface() {
   csrfToken = "";
+  meetConnected = false;
+  clearMeetReview();
   byId("wfh-camera-team-code").value = "";
   byId("wfh-camera-team-code-label").hidden = true;
 }

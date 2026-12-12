@@ -32,6 +32,8 @@ import {
   publishWorkbook,
   parseMeetCode,
   readMeetSetup,
+  readRegisteredMeetEmails,
+  saveRegisteredMeetEmail,
   readPaidLeaveClosingBalances,
   readPaidLeaveProbation,
   savePaidLeaveProbation,
@@ -401,7 +403,7 @@ app.post(
   requireCsrfToken,
   asyncRoute(async (req, res) => {
     if (!containsOnlyKeys(req.body, [
-      "personId", "employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled",
+      "personId", "employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "joiningDate", "employeeType",
     ])) {
       return res.status(400).json({ error: "The employee mapping contains unsupported fields." });
     }
@@ -409,6 +411,8 @@ app.post(
       const mapping = await createEmployeeMapping({
         personId: req.body?.personId,
         employeeName: req.body?.employeeName,
+        joiningDate: req.body?.joiningDate,
+        employeeType: req.body?.employeeType,
         department: req.body?.department || null,
         externalIdentityRef: req.body?.externalIdentityRef || null,
         wfhTrackingEnabled: req.body?.wfhTrackingEnabled,
@@ -524,12 +528,14 @@ app.get(
   requireAuthentication,
   requireRole("hr"),
   asyncRoute(async (req, res) => {
-    const [attendance, mappings, settings, syncHistory, cameraTeam] = await Promise.all([
+    const [attendance, mappings, settings, syncHistory, cameraTeam, emails, probationEnds] = await Promise.all([
       listWfhAttendance(),
       hrEmployeeDirectory(req.session.username).then(enableWfhRoster),
       readWfhSettings(),
       listWfhSyncHistory(),
       cameraTeamStatus(),
+      readRegisteredMeetEmails(),
+      readPaidLeaveProbation(),
     ]);
     const cameraTest = isLocalCameraRequest(req) ? cameraPilotSnapshot() : null;
     return res.json({
@@ -539,7 +545,11 @@ app.get(
         cameraOffIntervalRefs: [],
         monitoringCoverageStatus: "NOT_MONITORED",
       })),
-      mappings,
+      mappings: mappings.map((mapping) => ({
+        ...mapping,
+        registeredEmail: emails.get(mapping.personId) ?? null,
+        probationEndDate: probationEnds[mapping.personId] ?? null,
+      })),
       cameraEvents: [],
       cameraOffByDay: [],
       notifications: [],
@@ -851,9 +861,11 @@ app.post(
       const existing = new Set(attendance.filter((record) =>
         record.source !== "MOCK_SIMULATED"
       ).map((record) => record.personId + ":" + record.attendanceDate));
+      const emails = await readRegisteredMeetEmails();
       const rows = (await cameraOffTotalsForMeetRows(preview.rows)).map((row, index) => ({
         ...row,
         approvalId: index + 1,
+        registeredEmail: emails.get(row.personId) ?? null,
         blockedReason: !row.personId ? "Unmapped employee" : existing.has(row.personId + ":" + row.attendanceDate)
           ? "Attendance already exists" : !row.checkOutAt ? "A Meet session is still open"
           : row.sessions.length > 1000 ? "Too many sessions to save" : null,
@@ -1061,6 +1073,17 @@ app.post(
       sourceReportId: source.record.id,
     });
     return res.status(201).json(workbookResponse(record));
+  }),
+);
+
+app.put("/api/hr/wfh/registered-email", requireAuthentication, requireRole("hr"), requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const { personId, email } = req.body ?? {};
+    if (typeof personId !== "string" || typeof email !== "string") {
+      return res.status(400).json({ error: "Select a roster employee and enter an email address." });
+    }
+    await saveRegisteredMeetEmail(personId, email.trim());
+    res.json({ email: email.trim() });
   }),
 );
 
