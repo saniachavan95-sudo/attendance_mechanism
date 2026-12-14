@@ -197,8 +197,6 @@ function renderMappings() {
       form.elements.personId.readOnly = true;
       form.elements.employeeName.value = mapping.employeeName;
       form.elements.cameraReceiverLogin.value = mapping.cameraReceiverLogin ?? "";
-      byId("hr-roster-login-field").hidden = false;
-      byId("hr-roster-login-actions").hidden = false;
       form.elements.joiningDate.value = mapping.joiningDate ?? "";
       form.elements.employeeType.value = mapping.probationEndDate ? "probation" : "permanent";
       form.elements.joiningDate.required = form.elements.employeeType.value === "probation";
@@ -353,8 +351,6 @@ function initializeHandlers() {
   const resetEmployeeForm = () => {
     addEmployee.reset();
     delete addEmployee.dataset.editingId;
-    byId("hr-roster-login-field").hidden = true;
-    byId("hr-roster-login-actions").hidden = true;
     addEmployee.elements.personId.readOnly = false;
     addEmployee.elements.joiningDate.required = true;
     byId("hr-roster-form-title").textContent = "Add employee";
@@ -362,29 +358,6 @@ function initializeHandlers() {
     byId("hr-roster-add").open = false;
   };
   byId("hr-roster-cancel-edit").addEventListener("click", resetEmployeeForm);
-  const saveLogin = byId("hr-roster-save-login");
-  saveLogin.addEventListener("click", async () => {
-    const personId = addEmployee.dataset.editingId;
-    const input = addEmployee.elements.cameraReceiverLogin;
-    if (!personId || !input.reportValidity()) return;
-    const email = input.value.trim();
-    const currentLogin = state?.mappings.find((row) => row.personId === personId)?.cameraReceiverLogin ?? "";
-    if (email.toLowerCase() === currentLogin) return;
-    const confirmation = email ? "Update camera receiver access for this employee?" :
-      "Remove this employee’s camera receiver access?";
-    if (!window.confirm(confirmation)) return;
-    saveLogin.disabled = true;
-    try {
-      const saved = await requestJson("/api/hr/wfh/camera-receiver-login", putOptions({ personId, email }));
-      if (addEmployee.dataset.editingId === personId) input.value = saved.email;
-      await refreshWfhRoster();
-      message(addStatus, "Tailscale login updated.");
-    } catch (error) {
-      message(addStatus, error.message, true);
-    } finally {
-      saveLogin.disabled = false;
-    }
-  });
   addEmployee.elements.employeeType.addEventListener("change", () => {
     addEmployee.elements.joiningDate.required = !addEmployee.dataset.editingId || addEmployee.elements.employeeType.value === "probation";
   });
@@ -392,19 +365,38 @@ function initializeHandlers() {
     event.preventDefault();
     const button = addEmployee.querySelector('button[type="submit"]');
     const fields = Object.fromEntries(new FormData(addEmployee));
+    const id = addEmployee.dataset.editingId;
+    const email = fields.cameraReceiverLogin.trim().toLowerCase();
+    const currentLogin = state?.mappings.find((row) => row.personId === id)?.cameraReceiverLogin ?? "";
+    const loginChanged = email !== currentLogin;
+    if (loginChanged && !window.confirm(email
+      ? "Save this Tailscale login for camera receiver access?"
+      : "Remove this employee’s camera receiver access?")) return;
     button.disabled = true;
     message(addStatus, "");
+    let employee;
     try {
-      const id = addEmployee.dataset.editingId;
       const profile = { employeeName: fields.employeeName.trim(), joiningDate: fields.joiningDate, employeeType: fields.employeeType };
-      const employee = id
+      employee = id
         ? await requestJson("/api/hr/employee-mappings/" + encodeURIComponent(id), putOptions(profile))
         : await requestJson("/api/hr/employee-mappings", postOptions({ ...profile, personId: fields.personId.trim(), wfhTrackingEnabled: true }));
+      if (loginChanged) {
+        await requestJson("/api/hr/wfh/camera-receiver-login", putOptions({ personId: employee.personId, email }));
+      }
       resetEmployeeForm();
       await refreshWfhRoster();
-      message(addStatus, employee.employeeName + (id ? " updated." : " added to the roster."));
+      message(addStatus, employee.employeeName + (id ? " updated." : " added to the roster.") +
+        (loginChanged ? (email ? " Tailscale login saved." : " Tailscale login removed.") : ""));
     } catch (error) {
-      message(addStatus, error.message, true);
+      if (employee) {
+        addEmployee.dataset.editingId = employee.personId;
+        addEmployee.elements.personId.value = employee.personId;
+        addEmployee.elements.personId.readOnly = true;
+        byId("hr-roster-form-title").textContent = "Edit employee";
+        byId("hr-roster-cancel-edit").hidden = false;
+        await refreshWfhRoster();
+      }
+      message(addStatus, employee ? "Employee details saved. Tailscale login could not be saved. " + error.message : error.message, true);
     } finally {
       button.disabled = false;
     }
