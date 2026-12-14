@@ -1,9 +1,9 @@
 .app-shell:has(#hr-view:not([hidden])) {
   display: grid;
-  grid-template-rows: auto 1fr;
-  padding-bottom: var(--hr-footer-height);
+  grid-template-rows: auto 1fr auto;
   min-height: 100dvh;
   width: 100%;
+  background: var(--page);
   --hr-workspace-gutter: clamp(14px, 2.5vw, 36px);
   --hr-sidebar-width: clamp(166px, 17vw, 226px);
   --hr-sidebar-background: #263b4a;
@@ -42,16 +42,12 @@
 }
 
 .app-shell:has(#hr-view:not([hidden])) > .footer {
-  position: fixed;
-  inset: auto 0 0;
-  z-index: 9;
-  height: var(--hr-footer-height);
+  min-height: var(--hr-footer-height);
   background: var(--page);
   display: grid;
   grid-template-columns: var(--hr-sidebar-width) minmax(0, 1fr);
   align-items: stretch;
   gap: 0;
-  min-height: 0;
   margin: 0;
   padding: 0;
 }
@@ -864,4 +860,26 @@
   width: 5px;
   height: 2px;
   border-radius: 1px 1px 0 0;
+}
+#owner-review-dialog > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+#owner-review-changes {
+  display: grid;
+  gap: 12px;
+}
+
+.owner-review-values {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 8px;
+}
+
+.owner-review-values pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

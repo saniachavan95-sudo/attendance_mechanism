@@ -41,6 +41,7 @@
           </button>
           <div id="session-controls" class="session-controls" hidden>
             <span id="role-badge" class="role-badge"></span>
+            <button id="owner-review-open" class="text-button" type="button" hidden>Review private changes</button>
             <button id="logout-button" class="text-button" type="button">Sign out</button>
           </div>
         </div>
@@ -91,6 +92,15 @@
           </div>
         </section>
 
+        <section id="daymark-pairing" class="card" hidden>
+          <form id="daymark-pair-form">
+            <label for="daymark-pair-code">Daymark pairing code</label>
+            <input id="daymark-pair-code" name="code" required autocomplete="off" spellcheck="false">
+            <button class="primary-button" type="submit">Connect to owner’s PC</button>
+          </form>
+          <p id="daymark-pair-status" role="status"></p>
+        </section>
+
         <div id="hr-view" hidden>
           <aside id="hr-dashboard" class="hr-dashboard">
             <nav aria-label="Attendance dashboard">
@@ -104,7 +114,7 @@
                 <a href="#hr-generate">Generate workbook</a>
                 <a href="#hr-saved-reports">Saved reports</a>
               </div>
-              <div class="hr-nav-group">
+              <div id="hr-setup-nav" class="hr-nav-group" hidden>
                 <p class="hr-dashboard-label">Setup</p>
                 <a href="#wfh-advanced-settings">Advanced settings</a>
               </div>
@@ -116,6 +126,14 @@
             <div id="wfh-success" class="message message-success" role="status" hidden></div>
             <div id="wfh-loading" class="panel wfh-loading" role="status" hidden>Loading WFH records…</div>
             <section id="hr-overview" class="hr-overview" aria-labelledby="hr-overview-title" tabindex="-1">
+              <details id="daymark-owner-sync" hidden>
+                <summary>Pair HR’s laptop</summary>
+                <button class="secondary-button" id="daymark-issue-code" type="button">Create pairing code</button>
+                <button class="secondary-button" id="daymark-revoke-pairing" type="button">Revoke paired devices</button>
+                <textarea id="daymark-issued-code" aria-label="One-time pairing code" readonly hidden></textarea>
+                <p id="daymark-owner-sync-status" role="status"></p>
+              </details>
+
               <div class="hr-overview-banner">
                 <div class="hr-overview-copy">
                   <h1 id="hr-overview-title">Attendance overview</h1>
@@ -449,6 +467,14 @@
               <button class="secondary-button button-danger" value="delete">Delete employee</button>
             </div>
           </form>
+        </dialog>
+        <dialog id="owner-review-dialog" class="wfh-sync-dialog" aria-labelledby="owner-review-title">
+          <header class="wfh-sync-heading">
+            <h2 id="owner-review-title">Review private changes</h2>
+            <form method="dialog"><button class="secondary-button" type="submit">Close</button></form>
+          </header>
+          <p id="owner-review-status" role="status"></p>
+          <div id="owner-review-changes"></div>
         </dialog>
         <dialog id="workbook-preview-dialog" class="workbook-preview-dialog" aria-labelledby="workbook-preview-title">
           <div class="workbook-preview-shell">

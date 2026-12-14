@@ -17,6 +17,10 @@ function message(element, text, isError = false) {
 
 async function requestJson(url, options = {}) {
   const response = await fetch(url, { credentials: "same-origin", ...options });
+  if (response.headers.get("X-Daymark-Private-Change") === "1" &&
+      options.method && options.method !== "GET" && !url.endsWith("/meet-preview")) {
+    window.dispatchEvent(new Event("daymark-private-change"));
+  }
   let payload;
   try {
     payload = await response.json();
@@ -201,6 +205,7 @@ function renderMappings() {
       form.elements.employeeType.value = mapping.probationEndDate ? "probation" : "permanent";
       form.elements.joiningDate.required = form.elements.employeeType.value === "probation";
       byId("hr-roster-form-title").textContent = "Edit employee";
+      byId("hr-roster-form-title").hidden = false;
       byId("hr-roster-cancel-edit").hidden = false;
       byId("hr-roster-add").open = true;
       message(byId("hr-roster-add-status"), "");
@@ -208,7 +213,8 @@ function renderMappings() {
     });
     const actions = document.createElement("div");
     actions.className = "hr-roster-actions";
-    actions.append(editEmployee, remove);
+    actions.append(editEmployee);
+    if (byId("hr-view").dataset.manage !== "false") actions.append(remove);
     action.append(actions);
     const camera = cameraByEmployee.get(mapping.personId);
     const cameraStatus = camera?.connected ? "Connected" : camera?.enrolled ? "Enrolled" :
@@ -326,8 +332,10 @@ function renderMeetSetup({ meetingCode, hasClient, connected, staysLinked }) {
 
 function showDashboardSection(focus = false) {
   if (byId("hr-view").hidden) return;
+  const canManage = byId("hr-view").dataset.manage !== "false";
   const links = [...byId("hr-dashboard").querySelectorAll("nav a")];
-  const current = links.find((link) => link.hash === window.location.hash) ?? links[0];
+  byId("hr-setup-nav").hidden = !canManage;
+  const current = links.find((link) => !link.closest("[hidden]") && link.hash === window.location.hash) ?? links[0];
   const target = byId(current.hash.slice(1));
   const wfhWorkspace = byId("wfh-workspace");
   wfhWorkspace.hidden = !wfhWorkspace.contains(target);
@@ -354,6 +362,7 @@ function initializeHandlers() {
     addEmployee.elements.personId.readOnly = false;
     addEmployee.elements.joiningDate.required = true;
     byId("hr-roster-form-title").textContent = "Add employee";
+    byId("hr-roster-form-title").hidden = byId("hr-view").dataset.manage === "false";
     byId("hr-roster-cancel-edit").hidden = true;
     byId("hr-roster-add").open = false;
   };
@@ -368,7 +377,7 @@ function initializeHandlers() {
     const id = addEmployee.dataset.editingId;
     const email = fields.cameraReceiverLogin.trim().toLowerCase();
     const currentLogin = state?.mappings.find((row) => row.personId === id)?.cameraReceiverLogin ?? "";
-    const loginChanged = email !== currentLogin;
+    const loginChanged = byId("hr-view").dataset.manage !== "false" && email !== currentLogin;
     if (loginChanged && !window.confirm(email
       ? "Save this Tailscale login for camera receiver access?"
       : "Remove this employee’s camera receiver access?")) return;
@@ -735,6 +744,11 @@ async function refreshMeetConnection() {
 }
 
 export async function initializeWfhInterface(token) {
+  const canManage = byId("hr-view").dataset.manage !== "false";
+  byId("hr-roster-login-field").hidden = !canManage;
+  byId("hr-roster-form-title").hidden = !canManage;
+  byId("wfh-meet-setup").hidden = !canManage;
+  byId("wfh-meet-connect-actions").hidden = !canManage;
   csrfToken = token;
   if (!initialized) {
     initializeHandlers();

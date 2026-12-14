@@ -26,7 +26,9 @@ try {
     ),
     fs.cp(path.join(projectDirectory, "node_modules", "dotenv"), path.join(packageDirectory, "node_modules", "dotenv"), { recursive: true }),
     fs.copyFile(process.execPath, path.join(packageDirectory, "runtime", "node.exe")),
-    fs.copyFile(path.join(projectDirectory, "Start-Daymark.bat"), path.join(packageDirectory, "Start-Daymark.bat")),
+    ...["Start-Daymark.bat", "Start-Daymark-HR.bat"].map((name) =>
+      fs.copyFile(path.join(projectDirectory, name), path.join(packageDirectory, name)),
+    ),
     fs.copyFile(path.join(projectDirectory, "Setup-Daymark-Accounts.bat"), path.join(packageDirectory, "Setup-Daymark-Accounts.bat")),
     fs.copyFile(path.join(projectDirectory, "PORTABLE-README.txt"), path.join(packageDirectory, "README.txt")),
   ]);

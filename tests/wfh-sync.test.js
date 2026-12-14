@@ -70,6 +70,7 @@ test("previews and applies WFH data by Person ID/date while preserving conflicts
   assert.equal(preview.length, 4);
   assert.equal(preview[0].conflict, null);
   assert.match(preview[1].conflict, /biometric attendance/);
+  assert.equal(preview[1].officeAttendance, true);
   assert.match(preview[2].conflict, /Paid-leave/);
   assert.match(preview[3].conflict, /Weekly-off/);
 
@@ -160,7 +161,10 @@ test("formats new and previously synced Excel times without changing their value
 test("Meet sync uses the workbook dates and keys records by employee and date", () => {
   const range = meetRangeForWfhWorkbook([
     { personId: "008", dailyAttendance: [{ date: "2026-11-05" }, { date: "2026-11-07" }, { date: "2026-12-01" }] },
-    { personId: "100", dailyAttendance: [{ date: "2026-11-06" }] },
+    { personId: "100", dailyAttendance: [
+      { date: "2026-11-06" },
+      { date: "2026-11-07", status: "P", checkOut: "06:00 PM" },
+    ] },
   ], "2026-11");
   assert.equal(range.fromDate, "2026-11-05");
   assert.equal(range.toDate, "2026-11-07");

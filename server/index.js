@@ -1,3 +1,9 @@
+import { applyWfhWorkbookSync, previewWfhWorkbookSync } from "../src/wfh-sync.js";
+import { applyWorkbookPaidLeaveBalances } from "../src/workbook-paid-leave.js";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createApprovalReview } from "./owner-approval.js";
+import { createViewerPairing } from "./viewer-sync.js";
 import dotenv from "dotenv";
 import { probationEndFromJoiningDate } from "../src/paid-leaves.js";
 import { randomBytes } from "node:crypto";
@@ -64,6 +70,13 @@ dotenv.config();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(__dirname, "..");
 const app = express();
+const viewerMode = process.env.DAYMARK_VIEWER === "1";
+const viewerBase = "https://reebootz.taile41167.ts.net:8443/viewer-sync";
+const dataDirectory = path.resolve(process.env.DATA_DIR ||
+  path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), ".local", "share"),
+    process.env.LOCALAPPDATA ? "DaymarkAttendance" : "daymark-attendance"));
+const viewerPairing = createViewerPairing(dataDirectory);
+const ownerApproval = createApprovalReview(dataDirectory);
 const port = Number(process.env.PORT || 3001);
 const production = process.env.NODE_ENV === "production";
 const host = process.env.HOST || (production ? "0.0.0.0" : "127.0.0.1");
@@ -74,6 +87,7 @@ const rememberedSessionLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const workbookMimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const workbookIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const sessions = new Map();
+let ownerConfigured = false;
 const meetPreviews = new Map();
 const dummyPasswordHash = await hashPassword(randomBytes(32).toString("base64"));
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -89,6 +103,7 @@ if (process.env.TRUST_PROXY === "1") app.set("trust proxy", 1);
 app.disable("x-powered-by");
 app.use(helmet());
 app.use(cookieParser());
+app.post("/api/hr/workbooks/:id/sync-wfh", express.json({ limit: "150kb" }));
 app.use(express.json({ limit: "10kb" }));
 
 const loginRateLimit = rateLimit({
@@ -100,6 +115,7 @@ const loginRateLimit = rateLimit({
 });
 
 function getSession(req) {
+  if (req.pairedSession) return req.pairedSession;
   const token = req.cookies[sessionCookieName];
   if (!token) return null;
   const key = hashSessionToken(token);
@@ -122,7 +138,7 @@ function requireAuthentication(req, res, next) {
 
 function requireRole(role) {
   return (req, res, next) => {
-    if (req.session.role !== role) {
+    if (req.session.role !== role && !(role === "hr" && req.session.role === "owner")) {
       return res.status(403).json({ error: "You do not have permission to access this resource." });
     }
     next();
@@ -142,6 +158,7 @@ function requireLocalMeetSetup(req, res, next) {
 }
 
 function requireCsrfToken(req, res, next) {
+  if (req.pairedSession) return next();
   const token = req.get("x-csrf-token");
   if (!token || token !== req.session.csrfToken) {
     return res.status(403).json({ error: "The security token is missing or expired. Refresh the page and sign in again." });
@@ -163,12 +180,18 @@ function setSessionCookie(res, token) {
 function sessionResponse(session) {
   return {
     authenticated: true,
+    viewerMode,
+    canManage: session.role === "owner" || (session.role === "hr" && !ownerConfigured && !viewerMode),
     csrfToken: session.csrfToken,
     user: {
       username: session.username,
       role: session.role,
     },
   };
+}
+
+function canSyncWfh(record) {
+  return record.kind !== "simplified" && (record.status === "draft" || record.status === undefined);
 }
 
 function workbookResponse(record) {
@@ -184,6 +207,7 @@ function workbookResponse(record) {
     createdBy: record.createdBy,
     status: record.status ?? "published",
     stale: record.stale === true,
+    canSyncWfh: canSyncWfh(record),
     publishedAt: record.publishedAt ?? (record.status === "draft" ? null : record.createdAt),
   };
 }
@@ -235,7 +259,7 @@ async function hrEmployeeDirectory(username) {
     { personId, employeeName: "", department: "", scheduleAvailable: true },
   ]));
   const reports = records.filter((record) =>
-    record.createdBy === username &&
+    (ownerConfigured || record.createdBy === username) &&
     (record.kind === undefined || record.kind === "detailed"),
   );
   for (const record of reports) {
@@ -254,6 +278,35 @@ async function hrEmployeeDirectory(username) {
   return [...directory.values()].sort((a, b) => a.personId.localeCompare(b.personId));
 }
 
+const hrReadPaths = new Set([
+  "/api/hr/wfh", "/api/hr/wfh/meet-setup", "/api/hr/employee-directory", "/api/hr/employee-mappings",
+  "/api/hr/employee-schedules", "/api/hr/retired-employee-ids", "/api/hr/paid-leave-probation",
+  "/api/hr/paid-leave-closing-balances", "/api/hr/workbooks",
+]);
+function pairedRequestRole(method, pathname) {
+  if (method === "GET" && (pathname === "/api/workbooks" ||
+      /^\/api\/workbooks\/[a-f0-9-]+\/download$/i.test(pathname))) return "admin";
+  if ((method === "GET" && (hrReadPaths.has(pathname) || /^\/api\/hr\/workbooks\/[a-f0-9-]+\/preview$/i.test(pathname))) ||
+      (method === "POST" && (["/api/workbooks", "/api/hr/wfh/meet-preview", "/api/hr/wfh/meet-approve"].includes(pathname) ||
+        /^\/api\/hr\/workbooks\/[a-f0-9-]+\/(simplified|publish|sync-wfh)$/i.test(pathname))) ||
+      (method === "DELETE" && /^\/api\/hr\/workbooks\/[a-f0-9-]+$/i.test(pathname)) ||
+      (method === "PUT" && (pathname === "/api/hr/employee-schedules" ||
+        /^\/api\/hr\/(employee-mappings|paid-leave-probation)\/[^/]+$/.test(pathname)))) return "hr";
+  return null;
+}
+
+app.use(asyncRoute(async (req, res, next) => {
+  if (req.get("X-Daymark-Paired-Request") !== "1") return next();
+  if (viewerMode || !ownerConfigured || !isLocalMeetRequest(req)) return res.sendStatus(403);
+  const role = pairedRequestRole(req.method, req.path);
+  if (!role) return res.sendStatus(403);
+  if (!(await viewerPairing.ownerFor(req.get("Authorization")))) return res.sendStatus(401);
+  const account = (await readUsers()).find((user) => user.role === role);
+  if (!account) return res.sendStatus(403);
+  req.pairedSession = { role, username: account.username, key: hashSessionToken(req.get("Authorization")) };
+  next();
+}));
+
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 
 app.get(
@@ -262,7 +315,7 @@ app.get(
     const session = getSession(req);
     if (session) return res.json(sessionResponse(session));
     const users = await readUsers();
-    return res.json({ authenticated: false, setupRequired: users.length !== 2 });
+    return res.json({ authenticated: false, setupRequired: !["hr", "admin"].every((role) => users.some((user) => user.role === role)) });
   }),
 );
 
@@ -278,7 +331,7 @@ app.post(
     }
 
     const users = await readUsers();
-    if (users.length !== 2) {
+    if (!["hr", "admin"].every((role) => users.some((user) => user.role === role))) {
       return res.status(503).json({ error: "The two accounts have not been set up on this server." });
     }
 
@@ -330,7 +383,121 @@ app.post(
   }),
 );
 
-app.use("/api/hr", (_req, res, next) => {
+const requireLocalSync = (req, res, next) => {
+  if (!isLocalMeetRequest(req)) return res.sendStatus(403);
+  next();
+};
+
+app.post("/api/viewer/pair", requireLocalSync, requireAuthentication, requireCsrfToken, asyncRoute(async (req, res) => {
+  if (!viewerMode) return res.sendStatus(404);
+  if (req.session.role !== "hr") return res.sendStatus(403);
+  try {
+    await viewerPairing.connect(viewerBase, req.body?.code);
+    res.json({ paired: true });
+  } catch (error) {
+    res.status(400).json({ error: error instanceof TypeError && !error.cause ? error.message :
+      "Could not reach the shared Daymark PC. Check your Tailscale connection." });
+  }
+}));
+
+app.get("/api/viewer/connection", requireLocalSync, requireAuthentication, asyncRoute(async (_req, res) => {
+  res.json({ paired: viewerMode && await viewerPairing.connected() });
+}));
+
+app.use("/api", asyncRoute(async (req, res, next) => {
+  if (!viewerMode) return next();
+  const session = getSession(req);
+  if (!session) return res.status(401).json({ error: "Sign in to continue." });
+  const pathname = req.originalUrl.split("?")[0];
+  if (pairedRequestRole(req.method, pathname) !== session.role) {
+    return res.status(403).json({ error: "This action is reserved for the owner." });
+  }
+  if (req.method !== "GET" && req.get("X-CSRF-Token") !== session.csrfToken) {
+    return res.status(403).json({ error: "Refresh the page and sign in again." });
+  }
+  const headers = {};
+  for (const key of ["content-type", "x-employee-count", "x-report-month"]) {
+    if (req.get(key)) headers[key] = req.get(key);
+  }
+  const options = { method: req.method, headers };
+  if (req.is(workbookMimeType)) Object.assign(options, { body: Readable.toWeb(req), duplex: "half" });
+  else if (req.method !== "GET") {
+    headers["content-type"] = "application/json";
+    options.body = JSON.stringify(req.body ?? {});
+  }
+  let upstream;
+  try { upstream = await viewerPairing.request(viewerBase, req.originalUrl, options); }
+  catch { return res.status(503).json({ error: "The shared Daymark PC is unavailable. Check Tailscale and try again." }); }
+  if (!upstream) return res.status(409).json({ error: "Pair this laptop with the main Daymark PC." });
+  if (upstream.status === 401) {
+    await upstream.body?.cancel();
+    return res.status(409).json({ error: "The pairing was revoked. Ask the owner for a new code." });
+  }
+  for (const key of ["content-type", "content-disposition"]) {
+    if (upstream.headers.has(key)) res.setHeader(key, upstream.headers.get(key));
+  }
+  res.setHeader("Cache-Control", "private, no-store");
+  res.status(upstream.status);
+  if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), res);
+  else res.end();
+}));
+
+app.post("/api/hr/viewer-code", requireLocalSync, requireAuthentication, requireRole("hr"), requireCsrfToken,
+  (req, res) => {
+    if (req.session.role !== "owner") return res.sendStatus(403);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json({ code: viewerPairing.issue(req.session.username) });
+  },
+);
+app.delete("/api/hr/viewer-code", requireLocalSync, requireAuthentication, requireRole("hr"), requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    if (req.session.role !== "owner") return res.sendStatus(403);
+    await viewerPairing.revokeAll();
+    res.json({ ok: true });
+  }),
+);
+app.post("/api/private-viewer/pair", requireLocalSync, asyncRoute(async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!ownerConfigured) return res.sendStatus(403);
+  const token = await viewerPairing.redeem(req.body?.code);
+  if (!token) return res.sendStatus(401);
+  res.json({ token });
+}));
+function requireOwner(req, res, next) {
+  if (req.session.role !== "owner" || viewerMode) {
+    return res.status(403).json({ error: "Only the owner can review private changes." });
+  }
+  next();
+}
+
+app.get("/api/owner/review", requireLocalSync, requireAuthentication, requireOwner,
+  asyncRoute(async (_req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(await ownerApproval.lock(() => ownerApproval.list()));
+  }),
+);
+app.post("/api/owner/review/:id", requireLocalSync, requireAuthentication, requireOwner, requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const { status, ...payload } = await ownerApproval.lock(() =>
+      ownerApproval.reviewChange(req.params.id, req.body?.choices));
+    return res.status(status).json(payload);
+  }),
+);
+app.use("/api", asyncRoute(async (req, res, next) => {
+  if (!ownerConfigured || viewerMode) return next();
+  await ownerApproval.route(req, res, next, getSession(req)?.role === "owner");
+}));
+
+app.use("/api/hr", (req, res, next) => {
+  const session = getSession(req);
+  if (ownerConfigured && session?.role === "hr") {
+    const allowed = pairedRequestRole(req.method, req.originalUrl.split("?")[0]) === "hr";
+    if (!allowed) return res.status(403).json({ error: "This action is reserved for the owner." });
+    if (req.method === "PUT" && req.path.startsWith("/employee-mappings/") &&
+        !containsOnlyKeys(req.body, ["employeeName", "joiningDate", "employeeType", "department"])) {
+      return res.status(403).json({ error: "HR can edit employee profile fields only." });
+    }
+  }
   res.setHeader("Cache-Control", "private, no-store");
   next();
 });
@@ -816,7 +983,9 @@ app.post(
         clientId: setup.clientId,
         clientSecret: setup.clientSecret,
         isSessionActive: () => sessions.get(sessionKey)?.expiresAt > Date.now(),
-        saveAuthorization: explicitClient ? undefined : (token) => updateMeetAuthorization(setup, token),
+        saveAuthorization: explicitClient ? undefined : (token) => req.session.role === "owner"
+          ? ownerApproval.stage(() => updateMeetAuthorization(setup, token))
+          : updateMeetAuthorization(setup, token),
       });
       return res.json({ authorizationUrl });
     } catch (error) {
@@ -1048,7 +1217,8 @@ app.put(
     if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
       return res.status(400).json({ error: "The edited workbook is empty or has an invalid content type." });
     }
-    const record = await replaceDetailedWorkbook(req.params.id, req.session.username, req.body);
+    const editor = req.session.role === "owner" ? (await readWorkbook(req.params.id))?.record.createdBy : req.session.username;
+    const record = await replaceDetailedWorkbook(req.params.id, editor, req.body);
     if (!record) return res.status(404).json({ error: "Detailed report not found." });
     return res.json(workbookResponse(record));
   }),
@@ -1070,7 +1240,7 @@ app.post(
     const source = await readWorkbook(req.params.id);
     if (
       !source ||
-      source.record.createdBy !== req.session.username ||
+      (!ownerConfigured && source.record.createdBy !== req.session.username) ||
       (source.record.kind !== undefined && source.record.kind !== "detailed")
     ) {
       return res.status(404).json({ error: "Detailed report not found." });
@@ -1137,7 +1307,7 @@ app.get(
   requireRole("hr"),
   asyncRoute(async (req, res) => {
     const records = await listWorkbooks();
-    res.json(records.filter((record) => record.createdBy === req.session.username).map(workbookResponse));
+    res.json(records.filter((record) => ownerConfigured || record.createdBy === req.session.username).map(workbookResponse));
   }),
 );
 
@@ -1151,7 +1321,7 @@ app.post(
       return res.status(404).json({ error: "Workbook not found." });
     }
     const workbook = await readWorkbook(req.params.id);
-    if (!workbook || workbook.record.createdBy !== req.session.username) {
+    if (!workbook || (!ownerConfigured && workbook.record.createdBy !== req.session.username)) {
       return res.status(404).json({ error: "Workbook not found." });
     }
     if (workbook.record.kind !== "simplified") {
@@ -1160,7 +1330,7 @@ app.post(
     if (workbook.record.stale === true) {
       return res.status(409).json({ error: "This simplified draft is stale. Regenerate it from the updated detailed report before publishing." });
     }
-    const record = await publishWorkbook(req.params.id, req.session.username);
+    const record = await publishWorkbook(req.params.id, workbook.record.createdBy);
     if (!record) return res.status(404).json({ error: "Workbook not found." });
     return res.json(workbookResponse(record));
   }),
@@ -1204,13 +1374,76 @@ app.get(
       return res.status(404).json({ error: "Workbook not found." });
     }
     const storedWorkbook = await readWorkbook(req.params.id);
-    if (!storedWorkbook || storedWorkbook.record.createdBy !== req.session.username) {
+    if (!storedWorkbook || (!ownerConfigured && storedWorkbook.record.createdBy !== req.session.username)) {
       return res.status(404).json({ error: "Workbook not found." });
     }
 
     res.setHeader("Content-Type", workbookMimeType);
     res.setHeader("Cache-Control", "private, no-store");
     return res.send(storedWorkbook.buffer);
+  }),
+);
+
+app.post(
+  "/api/hr/workbooks/:id/sync-wfh",
+  requireAuthentication,
+  requireRole("hr"),
+  requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const { attendanceIds, updatedAt } = req.body ?? {};
+    if (!Array.isArray(attendanceIds) || !attendanceIds.length || attendanceIds.length > 3000 ||
+        attendanceIds.some((id) => typeof id !== "string" || !workbookIdPattern.test(id)) ||
+        !(updatedAt === null || typeof updatedAt === "string")) {
+      return res.status(400).json({ error: "Select valid WFH attendance records to sync." });
+    }
+    const stored = await readWorkbook(req.params.id);
+    const record = stored?.record;
+    if (!record || !canSyncWfh(record) ||
+        (!ownerConfigured && record.createdBy !== req.session.username)) {
+      return res.status(404).json({ error: "Detailed draft report not found." });
+    }
+    const changed = () => res.status(409).json({ error: "The workbook changed. Refresh Saved reports and preview WFH sync again." });
+    if ((record.updatedAt ?? null) !== updatedAt) return changed();
+
+    const startedAt = new Date().toISOString();
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(stored.buffer);
+    const [attendance, settings] = await Promise.all([listWfhAttendance(), readWfhSettings()]);
+    const preview = previewWfhWorkbookSync(workbook, attendance, {
+      reportMonth: record.reportMonth, timeZone: settings.timeZone,
+    });
+    const selected = new Set(attendanceIds);
+    const approved = preview.filter(({ record: entry, conflict }) => selected.has(entry.id) && !conflict);
+    if (approved.length !== selected.size) {
+      return res.status(409).json({ error: "Some approved WFH records changed. Reopen the sync preview." });
+    }
+    const keys = new Set(approved.map(({ personId, attendanceDate }) => personId + String.fromCharCode(0) + attendanceDate));
+    const { applied, formatted, alreadySynced, conflicts } = applyWfhWorkbookSync(workbook, preview, keys);
+    if (applied || formatted) {
+      const [records, closingBalances, probationEnds] = await Promise.all([
+        listWorkbooks(), readPaidLeaveClosingBalances(), readPaidLeaveProbation(),
+      ]);
+      try {
+        await applyWorkbookPaidLeaveBalances(workbook, record.reportMonth, {
+          records: records.filter((item) => ownerConfigured || item.createdBy === req.session.username).map(workbookResponse),
+          closingBalances, probationEnds, validate: true,
+          async loadWorkbook(id) {
+            const historical = await readWorkbook(id);
+            const report = new ExcelJS.Workbook();
+            await report.xlsx.load(historical.buffer);
+            return report;
+          },
+        });
+      } catch (error) {
+        return res.status(409).json({ error: error.message });
+      }
+      const buffer = await workbook.xlsx.writeBuffer();
+      if (!(await replaceDetailedWorkbook(record.id, record.createdBy, buffer, stored.buffer))) return changed();
+    }
+    const completedAt = new Date().toISOString();
+    await appendWfhSyncHistory({ startedAt, completedAt, status: "COMPLETED", source: "DAYMARK_MANUAL", recordsProcessed: applied });
+    await writeWfhSettings({ ...(await readWfhSettings()), lastSuccessfulSynchronizationAt: completedAt });
+    return res.json({ applied, formatted, alreadySynced, conflictCount: conflicts.length });
   }),
 );
 
@@ -1223,7 +1456,8 @@ app.delete(
     if (!workbookIdPattern.test(req.params.id)) {
       return res.status(404).json({ error: "Workbook not found." });
     }
-    const deleted = await deleteWorkbook(req.params.id, req.session.username);
+    const editor = ownerConfigured ? (await readWorkbook(req.params.id))?.record.createdBy : req.session.username;
+    const deleted = await deleteWorkbook(req.params.id, editor);
     if (!deleted) return res.status(404).json({ error: "Workbook not found." });
     return res.json({ ok: true });
   }),
@@ -1251,6 +1485,7 @@ app.use((error, _req, res, next) => {
 });
 
 await ensureStorage();
+ownerConfigured = (await readUsers()).some((user) => user.role === "owner");
 const rememberedSessions = await readSessions();
 const activeRememberedSessions = rememberedSessions.filter((session) => session.expiresAt > Date.now());
 for (const session of activeRememberedSessions) {

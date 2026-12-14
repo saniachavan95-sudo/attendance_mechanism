@@ -9,7 +9,7 @@ if not exist "%~dp0runtime\node.exe" (
   exit /b 1
 )
 
-"%~dp0runtime\node.exe" "%~dp0scripts\setup-users.bundle.mjs"
+"%~dp0runtime\node.exe" "%~dp0scripts\setup-users.bundle.mjs" %*
 if errorlevel 1 (
   echo Account setup did not complete.
 )

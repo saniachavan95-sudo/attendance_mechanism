@@ -1,3 +1,4 @@
+import { reviewedFile } from "./owner-approval.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -35,13 +36,13 @@ function getDataDirectory() {
 }
 
 export async function readPaidLeaveClosingBalances() {
-  return readJsonFile(path.join(getDataDirectory(), "paid-leave-closing-balances.json"), []);
+  return readJsonFile(reviewedFile(getDataDirectory(), "paid-leave-closing-balances.json"), []);
 }
 
 export async function readPaidLeaveProbation() {
   const [mappings, overrides] = await Promise.all([
     listEmployeeMappings(),
-    readJsonFile(path.join(getDataDirectory(), "paid-leave-probation.json"), {}),
+    readJsonFile(reviewedFile(getDataDirectory(), "paid-leave-probation.json"), {}),
   ]);
   const dates = Object.fromEntries(mappings.filter((row) => row.employeeType === "probation")
     .map((row) => [row.personId, probationEndFromJoiningDate(row.joiningDate)]));
@@ -57,7 +58,7 @@ export function savePaidLeaveProbation(personId, endDate) {
     if (!mappings.some((row) => row.personId === personId && row.mappingStatus === "ACTIVE")) {
       throw new TypeError("The employee must be in the active roster.");
     }
-    const file = path.join(getDataDirectory(), "paid-leave-probation.json");
+    const file = reviewedFile(getDataDirectory(), "paid-leave-probation.json");
     const records = new Map(Object.entries(await readJsonFile(file, {})));
     records.set(personId, endDate);
     await writeJsonAtomically(file, Object.fromEntries(records));
@@ -65,7 +66,7 @@ export function savePaidLeaveProbation(personId, endDate) {
 }
 
 export async function readRegisteredMeetEmails() {
-  const records = await readJsonFile(path.join(getDataDirectory(), "registered-meet-emails.json"), []);
+  const records = await readJsonFile(reviewedFile(getDataDirectory(), "registered-meet-emails.json"), []);
   return new Map(records.map(({ personId, email }) => [personId, email]));
 }
 
@@ -83,12 +84,12 @@ export function saveRegisteredMeetEmail(personId, email) {
     if (email) emails.set(personId, email);
     else emails.delete(personId);
     const records = [...emails].map(([personId, email]) => ({ personId, email }));
-    await writeJsonAtomically(path.join(getDataDirectory(), "registered-meet-emails.json"), records);
+    await writeJsonAtomically(reviewedFile(getDataDirectory(), "registered-meet-emails.json"), records);
   });
 }
 
 export async function readCameraReceiverLogins() {
-  return readJsonFile(path.join(getDataDirectory(), "camera-receiver-logins.json"), {});
+  return readJsonFile(reviewedFile(getDataDirectory(), "camera-receiver-logins.json"), {});
 }
 
 export function saveCameraReceiverLogin(personId, email) {
@@ -106,7 +107,7 @@ export function saveCameraReceiverLogin(personId, email) {
     }
     if (email) logins.set(personId, email);
     else logins.delete(personId);
-    await writeJsonAtomically(path.join(getDataDirectory(), "camera-receiver-logins.json"), Object.fromEntries(logins));
+    await writeJsonAtomically(reviewedFile(getDataDirectory(), "camera-receiver-logins.json"), Object.fromEntries(logins));
     return email;
   });
 }
@@ -116,20 +117,20 @@ function getPaths() {
   return {
     directory,
     users: path.join(directory, "users.json"),
-    workbooks: path.join(directory, "workbooks.json"),
+    workbooks: reviewedFile(directory, "workbooks.json"),
     sessions: path.join(directory, "sessions.json"),
-    employeeSchedules: path.join(directory, "employee-schedules.json"),
-    retiredEmployees: path.join(directory, "retired-employee-ids.json"),
-    wfhAttendance: path.join(directory, "wfh-attendance.json"),
-    employeeMappings: path.join(directory, "employee-mapping.json"),
-    meetLinkReset: path.join(directory, "meet-link-reset.json"),
+    employeeSchedules: reviewedFile(directory, "employee-schedules.json"),
+    retiredEmployees: reviewedFile(directory, "retired-employee-ids.json"),
+    wfhAttendance: reviewedFile(directory, "wfh-attendance.json"),
+    employeeMappings: reviewedFile(directory, "employee-mapping.json"),
+    meetLinkReset: reviewedFile(directory, "meet-link-reset.json"),
     cameraEvents: path.join(directory, "camera-events.json"),
-    cameraTeam: path.join(directory, "camera-team.json"),
+    cameraTeam: reviewedFile(directory, "camera-team.json"),
     notifications: path.join(directory, "notifications.json"),
-    wfhSettings: path.join(directory, "wfh-settings.json"),
-    meetSetup: path.join(directory, ".env.daymark-meet.json"),
-    wfhSyncHistory: path.join(directory, "wfh-sync-history.json"),
-    files: path.join(directory, "workbooks"),
+    wfhSettings: reviewedFile(directory, "wfh-settings.json"),
+    meetSetup: reviewedFile(directory, ".env.daymark-meet.json"),
+    wfhSyncHistory: reviewedFile(directory, "wfh-sync-history.json"),
+    files: reviewedFile(directory, "workbooks"),
   };
 }
 
@@ -1052,7 +1053,7 @@ export async function updateEmployeeMapping(personId, changes) {
     records[index] = updated;
     await writeJsonAtomically(paths.employeeMappings, records);
     if (Object.hasOwn(changes, "employeeType") || Object.hasOwn(changes, "joiningDate")) {
-      const file = path.join(paths.directory, "paid-leave-probation.json");
+      const file = reviewedFile(paths.directory, "paid-leave-probation.json");
       const overrides = await readJsonFile(file, {});
       if (Object.hasOwn(overrides, personId)) {
         delete overrides[personId];
@@ -1247,24 +1248,24 @@ export async function appendWfhSyncHistory(record) {
 export async function readUsers() {
   const paths = getPaths();
   const users = await readJsonFile(paths.users, []);
-  if (!Array.isArray(users) || users.length > 2) {
+  if (!Array.isArray(users) || users.length > 3) {
     throw new Error("The private user store is invalid. Stop the server and rerun account setup.");
   }
   for (const user of users) {
     if (
       !user ||
       typeof user.username !== "string" ||
-      !["hr", "admin"].includes(user.role) ||
+      !["hr", "admin", "owner"].includes(user.role) ||
       typeof user.passwordHash !== "string"
     ) {
       throw new Error("The private user store contains an invalid account record.");
     }
   }
   if (
-    users.length === 2 &&
-    (users[0].role === users[1].role || users[0].username === users[1].username)
+    new Set(users.map((user) => user.role)).size !== users.length ||
+    new Set(users.map((user) => user.username)).size !== users.length
   ) {
-    throw new Error("The private user store must contain one unique HR account and one unique admin account.");
+    throw new Error("The private user store must have unique usernames and roles.");
   }
   return users;
 }
@@ -1287,7 +1288,7 @@ export async function readSessions() {
       typeof session.key !== "string" ||
       !/^[0-9a-f]{64}$/.test(session.key) ||
       typeof session.username !== "string" ||
-      !["hr", "admin"].includes(session.role) ||
+      !["hr", "admin", "owner"].includes(session.role) ||
       typeof session.csrfToken !== "string" ||
       !Number.isFinite(session.expiresAt)
     ) {
@@ -1402,19 +1403,20 @@ export function saveWorkbook(buffer, metadata) {
   return operation;
 }
 
-export function replaceDetailedWorkbook(id, username, buffer) {
+export function replaceDetailedWorkbook(id, username, buffer, expectedBuffer) {
   const operation = writeQueue.then(async () => {
     const paths = getPaths();
     const records = await listWorkbooks();
     const record = records.find((item) =>
       item.id === id &&
       item.createdBy === username &&
-      item.status === "draft" &&
+      (item.status === "draft" || (expectedBuffer && item.status === undefined)) &&
       (item.kind === undefined || item.kind === "detailed"),
     );
     if (!record || record.storedFileName !== `${id}.xlsx`) return null;
 
     const filePath = path.join(paths.files, record.storedFileName);
+    if (expectedBuffer && !(await fs.readFile(filePath)).equals(expectedBuffer)) return null;
     const temporaryPath = path.join(paths.files, `${id}.${randomUUID()}.tmp`);
     const backupPath = path.join(paths.files, `${id}.${randomUUID()}.bak`);
     await fs.writeFile(temporaryPath, buffer, { flag: "wx", mode: 0o600 });

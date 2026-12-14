@@ -29,6 +29,11 @@ function cellValueIsPresent(value) {
   return parseWorkTimestampSeconds(value) !== null;
 }
 
+function hasOfficePunch(status, checkIn, checkOut) {
+  return status?.trim().toUpperCase() !== "WFH" &&
+    (cellValueIsPresent(checkIn) || cellValueIsPresent(checkOut));
+}
+
 function markerMap(workbook) {
   const sheet = workbook.getWorksheet(SYNC_SHEET_NAME);
   const markers = new Map();
@@ -87,8 +92,9 @@ export function meetRangeForWfhWorkbook(employees, reportMonth) {
   const dates = new Set();
   const employeeDays = new Set();
   for (const employee of employees) {
-    for (const { date } of employee.dailyAttendance) {
+    for (const { date, status, checkIn, checkOut } of employee.dailyAttendance) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !date.startsWith(reportMonth + "-")) continue;
+      if (hasOfficePunch(status, checkIn, checkOut)) continue;
       dates.add(date);
       employeeDays.add(JSON.stringify([employee.personId, date]));
     }
@@ -141,6 +147,16 @@ export function previewWfhWorkbookSync(workbook, records, {
     }
     const current = employee.dailyAttendance[dayIndex];
     const normalizedStatus = current.status.trim().toUpperCase();
+    if (hasOfficePunch(normalizedStatus,
+      sheet.getCell(locations.checkInRow, locations.column).value,
+      sheet.getCell(locations.checkOutRow, locations.column).value,
+    )) {
+      return {
+        record, employee, personId: record.personId, attendanceDate: record.attendanceDate,
+        officeAttendance: true,
+        conflict: "Existing biometric attendance takes priority. WFH was skipped for this day.",
+      };
+    }
     const marker = markers.get(dayKey);
     const alreadySynced = marker && hasExpectedSyncValues(sheet, locations, marker);
     const cameraDay = cameraOffByDay.find((item) =>

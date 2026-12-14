@@ -1,3 +1,4 @@
+import { applyWorkbookPaidLeaveBalances } from "./workbook-paid-leave.js";
 import { reportDayNumber } from "./reports.js";
 import { excelClockDateSeconds } from "./work-duration.js";
 import {
@@ -12,12 +13,8 @@ import {
 } from "./reports.js";
 import {
   APPROVED_HALF_DAY,
-  calculatePaidLeaveBalances,
   firstPaidLeaveApril,
   probationEndFromJoiningDate,
-  hasPaidLeaveStatus,
-  findAnnualPaidLeaveViolations,
-  getFinancialYearStartYear,
 } from "./paid-leaves.js";
 import {
   getWorkbookPreviewFillTone,
@@ -27,7 +24,6 @@ import {
   getWorkbookPreviewDimensions,
 } from "./workbook-preview.js";
 import {
-  applyWfhWorkbookSync,
   meetRangeForWfhWorkbook,
   previewWfhWorkbookSync,
 } from "./wfh-sync.js";
@@ -38,6 +34,7 @@ import "./publish.css";
 import "./theme.css";
 import "./employee-selection.css";
 import "./wfh.css";
+import { createOwnerReview } from "./owner-review.js";
 
 const elements = {
   loginView: document.querySelector("#login-view"),
@@ -101,6 +98,7 @@ let attendanceData = null;
 let selectedEmployeeIds = new Set();
 let employeeSchedules = new Map();
 let excelJsPromise;
+let canManage = false;
 let csrfToken = null;
 let activeEmployeePreview = null;
 let activeWfhSync = null;
@@ -155,6 +153,10 @@ function clearUploadMessages() {
 
 async function requestJson(url, options = {}) {
   const response = await fetch(url, { credentials: "same-origin", ...options });
+  if (response.headers.get("X-Daymark-Private-Change") === "1" &&
+      options.method && options.method !== "GET" && !url.endsWith("/meet-preview")) {
+    window.dispatchEvent(new Event("daymark-private-change"));
+  }
   let payload;
   try {
     payload = await response.json();
@@ -165,7 +167,65 @@ async function requestJson(url, options = {}) {
   return payload;
 }
 
+const pairingPanel = document.querySelector("#daymark-pairing");
+const ownerSyncPanel = document.querySelector("#daymark-owner-sync");
+const pairingForm = document.querySelector("#daymark-pair-form");
+const pairingStatus = document.querySelector("#daymark-pair-status");
+const issuedCode = document.querySelector("#daymark-issued-code");
+const ownerSyncStatus = document.querySelector("#daymark-owner-sync-status");
+let sharedRefreshTimer;
+const ownerReview = createOwnerReview(requestJson, () => csrfToken,
+  () => Promise.all([refreshWfhRoster(), refreshHrWorkbookList()]));
+
+pairingForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const button = pairingForm.querySelector("button");
+  button.disabled = true;
+  try {
+    await requestJson("/api/viewer/pair", postOptionsForMain({ code: pairingForm.elements.code.value.trim() }));
+    pairingForm.reset();
+    pairingStatus.textContent = "Laptop paired.";
+    await showDashboard(await requestJson("/api/session"));
+  } catch (error) {
+    pairingStatus.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+document.querySelector("#daymark-issue-code").addEventListener("click", async () => {
+  try {
+    const { code } = await requestJson("/api/hr/viewer-code", postOptionsForMain({}));
+    issuedCode.value = code;
+    issuedCode.hidden = false;
+    ownerSyncStatus.textContent = "Copy this one-time code to HR’s laptop within 10 minutes.";
+  } catch (error) {
+    ownerSyncStatus.textContent = error.message;
+  }
+});
+
+document.querySelector("#daymark-revoke-pairing").addEventListener("click", async () => {
+  if (!window.confirm("Disconnect all paired Daymark devices?")) return;
+  try {
+    await requestJson("/api/hr/viewer-code", { method: "DELETE", headers: { "X-CSRF-Token": csrfToken } });
+    issuedCode.value = "";
+    issuedCode.hidden = true;
+    ownerSyncStatus.textContent = "Paired devices disconnected.";
+  } catch (error) {
+    ownerSyncStatus.textContent = error.message;
+  }
+});
+
 function showLogin(setupRequired = false) {
+  ownerReview.setEnabled(false);
+  clearInterval(sharedRefreshTimer);
+  pairingPanel.hidden = true;
+  ownerSyncPanel.hidden = true;
+  issuedCode.value = "";
+  issuedCode.hidden = true;
+  pairingForm.reset();
+  ownerSyncStatus.textContent = "";
+  document.querySelector("#hr-roster-cancel-edit").click();
   csrfToken = null;
   resetWfhInterface();
   elements.loginView.hidden = false;
@@ -179,11 +239,49 @@ function showLogin(setupRequired = false) {
 async function showDashboard(session) {
   csrfToken = session.csrfToken;
   elements.loginView.hidden = true;
-  elements.hrView.hidden = session.user.role !== "hr";
+  canManage = Boolean(session.canManage);
+  elements.hrView.dataset.manage = String(canManage);
+  elements.hrView.hidden = session.user.role === "admin";
   elements.adminView.hidden = session.user.role !== "admin";
   elements.sessionControls.hidden = false;
   elements.topbarNote.hidden = true;
   elements.roleBadge.textContent = `${session.user.role.toUpperCase()} · ${session.user.username}`;
+  clearInterval(sharedRefreshTimer);
+  ownerSyncPanel.hidden = session.user.role !== "owner";
+  ownerReview.setEnabled(session.user.role === "owner" && !session.viewerMode);
+  pairingPanel.hidden = true;
+  if (session.viewerMode) {
+    const { paired } = await requestJson("/api/viewer/connection");
+    pairingPanel.hidden = paired;
+    pairingForm.hidden = session.user.role !== "hr";
+    pairingStatus.textContent = paired ? "" : session.user.role === "hr"
+      ? "Enter the one-time code from the owner."
+      : "HR needs to pair this laptop before reports can be viewed.";
+    if (!paired) {
+      elements.hrView.hidden = true;
+      elements.adminView.hidden = true;
+      return;
+    }
+  }
+  if (session.viewerMode || session.user.role === "owner" || session.user.role === "admin") {
+    sharedRefreshTimer = setInterval(async () => {
+      if (document.hidden) return;
+      if (session.viewerMode) {
+        const response = await fetch("/api/viewer/connection").catch(() => null);
+        if (response?.ok && !(await response.json()).paired) {
+          await showDashboard(session);
+          return;
+        }
+      }
+      if (session.user.role === "admin") await refreshWorkbookList();
+      else if (!location.hash || location.hash === "#hr-overview") {
+        if (!document.querySelector("#hr-roster-add-form").dataset.editingId) await refreshWfhRoster();
+        await refreshHrWorkbookList();
+      } else if (location.hash === "#hr-saved-reports" && !document.querySelector("dialog[open]")) {
+        await refreshHrWorkbookList();
+      }
+    }, 30000);
+  }
   if (session.user.role === "admin") await refreshWorkbookList();
   else {
     if (!localStorage.getItem("daymark-theme")) applyTheme("dark");
@@ -283,7 +381,7 @@ function renderHrWorkbooks(records) {
       simplifiedButton.addEventListener("click", () => createSimplifiedReport(record, simplifiedButton));
       actionCell.append(simplifiedButton);
 
-      if (record.status === "draft") {
+      if (record.canSyncWfh) {
         const syncButton = document.createElement("button");
         syncButton.className = "simplified-button";
         syncButton.type = "button";
@@ -1003,7 +1101,8 @@ async function previewHrEmployees({ id, filename, reportMonth }, button) {
     const body = document.createElement("div");
     body.className = "employee-preview-body";
     elements.workbookPreviewContent.replaceChildren(toolbar);
-    toolbar.append(employeeLabel, formatToggle, editButton);
+    toolbar.append(employeeLabel, formatToggle);
+    if (canManage) toolbar.append(editButton);
     elements.workbookPreviewContent.append(body);
     activeEmployeePreview = {
       id,
@@ -1157,58 +1256,9 @@ async function updatePaidLeaveBalances(workbook, reportMonth, { validate = false
     requestJson("/api/hr/paid-leave-closing-balances"),
     requestJson("/api/hr/paid-leave-probation"),
   ]);
-  const financialYearStart = getFinancialYearStartYear(reportMonth);
-  const firstFinancialMonth = `${financialYearStart}-04`;
-  const lastFinancialMonth = `${financialYearStart + 1}-03`;
-  const reportsByMonth = new Map();
-  for (const record of records) {
-    if (
-      record.kind !== "detailed" ||
-      !/^\d{4}-(0[1-9]|1[0-2])$/.test(record.reportMonth) ||
-      record.reportMonth === reportMonth ||
-      record.reportMonth < firstFinancialMonth ||
-      record.reportMonth > lastFinancialMonth
-    ) {
-      continue;
-    }
-    const previous = reportsByMonth.get(record.reportMonth);
-    const recordUpdatedAt = record.updatedAt || record.createdAt;
-    const previousUpdatedAt = previous ? previous.updatedAt || previous.createdAt : "";
-    if (!previous || recordUpdatedAt > previousUpdatedAt) {
-      reportsByMonth.set(record.reportMonth, record);
-    }
-  }
-
-  const historicalReports = await Promise.all([...reportsByMonth.values()].map(async (record) => ({
-    month: record.reportMonth,
-    employees: extractDetailedReportEmployees(await loadHrWorkbook(record.id)),
-  })));
-  const current = extractDetailedReportEmployees(workbook);
-  if (validate) {
-    const ineligible = current.find((employee) => firstPaidLeaveApril(probationEnds[employee.personId]) > reportMonth &&
-      employee.dailyAttendance.some((day) => hasPaidLeaveStatus(day.status)));
-    if (ineligible) throw new Error(`${ineligible.name} has paid leave before their first April allowance. Update the attendance status before saving.`);
-  }
-  const violations = validate ? findAnnualPaidLeaveViolations(current, historicalReports.flatMap((report) => report.employees)) : [];
-  if (violations.length === 0) {
-    const earlier = historicalReports.filter((report) => report.month < reportMonth)
-      .flatMap((report) => report.employees);
-    for (const { employee, remaining } of calculatePaidLeaveBalances(current, earlier, reportMonth, closingBalances, probationEnds)) {
-      const { row, column } = employee.cellLocations.leaveBalance;
-      workbook.worksheets[0].getCell(row, column).value = remaining;
-    }
-    return probationEnds;
-  }
-
-  const yearLabel = `${financialYearStart}-${financialYearStart + 1}`;
-  const details = violations
-    .map(({ employeeName, category, code, used, limit }) =>
-      `${employeeName}: ${category} (${code}) ${used}/${limit}`,
-    )
-    .join("; ");
-  throw new Error(
-    `Annual paid-leave limits exceeded for FY ${yearLabel}: ${details}. Correct the status codes before saving.`,
-  );
+  return applyWorkbookPaidLeaveBalances(workbook, reportMonth, {
+    records, closingBalances, probationEnds, loadWorkbook: loadHrWorkbook, validate,
+  });
 }
 
 function downloadWorkbook(blob, filename) {
@@ -1286,7 +1336,9 @@ function renderWfhSyncPreview() {
     title.textContent = `${proposal.employeeName ?? proposal.employee?.name ?? proposal.personId} · ${proposal.personId} · ${proposal.attendanceDate}`;
     label.append(checkbox, title);
     const details = document.createElement("p");
-    details.textContent = proposal.conflict
+    details.textContent = proposal.officeAttendance
+      ? "Office punches kept. WFH skipped for this date."
+      : proposal.conflict
       ? `Conflict: ${proposal.conflict}`
       : `${proposal.needsTimeFormat ? "Format existing Excel times. " : proposal.alreadySynced ? "Already synchronized; no changes needed. " : "Proposed status: WFH. "}${proposal.record.checkInAt ? `Check-in: ${proposal.record.checkInAt}. ` : ""}Check-out: ${proposal.record.checkOutAt ?? "pending; will remain blank"}. ${proposal.cameraRemark}`;
     item.append(label, details);
@@ -1305,7 +1357,7 @@ function updateWfhSyncApplyLabel() {
 
 async function fetchMeetAttendanceForWorkbook(employees, reportMonth) {
   const range = meetRangeForWfhWorkbook(employees, reportMonth);
-  if (!range) return "The workbook has no dated attendance rows to look up in Google Meet.";
+  if (!range) return "The workbook has no dates eligible for Google Meet lookup.";
   let saved = 0;
   try {
     const { previewId, rows } = await requestJson("/api/hr/wfh/meet-preview", postOptionsForMain({
@@ -1326,8 +1378,8 @@ async function fetchMeetAttendanceForWorkbook(employees, reportMonth) {
 }
 
 async function openWfhSync(record, button) {
-  if (record.kind === "simplified" || record.status !== "draft") {
-    setMessage(elements.hrWorkbooksError, "Only an HR-owned detailed draft can be synchronized.");
+  if (!record.canSyncWfh) {
+    setMessage(elements.hrWorkbooksError, "This report does not support WFH sync.");
     return;
   }
   button.disabled = true;
@@ -1393,8 +1445,10 @@ async function previewWfhSync() {
       return;
     }
     renderWfhSyncPreview();
-    const conflicts = activeWfhSync.preview.filter((proposal) => proposal.conflict).length;
-    setWfhSyncStatus(`${activeWfhSync.meetSummary} Previewed ${activeWfhSync.preview.length} matching record(s); ${conflicts} conflict(s) require separate HR review. No workbook changes have been applied.`);
+    const officeDays = activeWfhSync.preview.filter((proposal) => proposal.officeAttendance).length;
+    const conflicts = activeWfhSync.preview.filter((proposal) => proposal.conflict && !proposal.officeAttendance).length;
+    setWfhSyncStatus(activeWfhSync.meetSummary + " Office punches kept on " + officeDays +
+      " date(s) with matching WFH records. " + conflicts + " other conflict(s) require review.");
   } catch (error) {
     setWfhSyncStatus(error instanceof Error ? error.message : "The proposed changes could not be calculated.", true);
   }
@@ -1402,56 +1456,29 @@ async function previewWfhSync() {
 
 async function applyWfhSync() {
   if (!activeWfhSync) return;
-  const approvedKeys = new Set(
-    [...document.querySelectorAll("#wfh-sync-proposals input[type=checkbox]:checked")]
-      .map((input) => {
-        const proposal = activeWfhSync.preview[Number(input.dataset.proposalIndex)];
-        return `${proposal.personId}\u0000${proposal.attendanceDate}`;
-      }),
-  );
-  if (approvedKeys.size === 0) {
+  const attendanceIds = [...document.querySelectorAll("#wfh-sync-proposals input[type=checkbox]:checked")]
+    .map((input) => activeWfhSync.preview[Number(input.dataset.proposalIndex)].record.id);
+  if (!attendanceIds.length) {
     setWfhSyncStatus("Approve at least one conflict-free proposal.", true);
     return;
   }
   const applyButton = document.querySelector("#wfh-sync-apply");
   applyButton.disabled = true;
-  setWfhSyncStatus("Applying approved records, recalculating canonical attendance totals, and saving the detailed draft…");
-  const startedAt = new Date().toISOString();
+  setWfhSyncStatus("Applying approved records and saving the detailed draft…");
   try {
-    const summary = applyWfhWorkbookSync(activeWfhSync.workbook, activeWfhSync.preview, approvedKeys);
-    if (summary.applied > 0 || summary.formatted > 0) {
-      await updatePaidLeaveBalances(activeWfhSync.workbook, activeWfhSync.record.reportMonth, { validate: true });
-      const buffer = await activeWfhSync.workbook.xlsx.writeBuffer();
-      const blob = new Blob([buffer], {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      });
-      await requestJson(`/api/hr/workbooks/${encodeURIComponent(activeWfhSync.record.id)}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          "X-CSRF-Token": csrfToken ?? "",
-        },
-        body: blob,
-      });
-      downloadWorkbook(blob, activeWfhSync.record.filename);
-    }
-    try {
-      await requestJson("/api/hr/wfh/sync-history", postOptionsForMain({
-        startedAt,
-        completedAt: new Date().toISOString(),
-        status: "COMPLETED",
-        recordsProcessed: summary.applied,
-      }));
-    } catch (error) {
-      setWfhSyncStatus(`Workbook update completed (${summary.applied} applied, ${summary.formatted} reformatted, ${summary.alreadySynced} already current), but sync history could not be recorded: ${error.message}`, true);
-      return;
+    const { id, filename, updatedAt } = activeWfhSync.record;
+    const url = "/api/hr/workbooks/" + encodeURIComponent(id);
+    const summary = await requestJson(url + "/sync-wfh", postOptionsForMain({ attendanceIds, updatedAt }));
+    if (summary.applied || summary.formatted) {
+      const download = await fetch(url + "/preview").catch(() => null);
+      if (download?.ok) downloadWorkbook(await download.blob(), filename);
     }
     document.querySelector("#wfh-sync-dialog").close();
     activeWfhSync = null;
     await refreshHrWorkbookList();
     setMessage(
       elements.hrWorkbooksSuccess,
-      `${summary.applied} WFH record(s) applied; ${summary.formatted} reformatted; ${summary.alreadySynced} already current; ${summary.conflicts.length} conflict(s) left unchanged.`,
+      `${summary.applied} WFH record(s) applied; ${summary.formatted} reformatted; ${summary.alreadySynced} already current; ${summary.conflictCount} excluded record(s) left out of sync.`,
     );
   } catch (error) {
     setWfhSyncStatus(error instanceof Error ? error.message : "WFH synchronization could not be saved.", true);

@@ -5,6 +5,7 @@ import { ensureStorage, readUsers, writeUsers } from "../server/storage.js";
 
 dotenv.config();
 
+const addOwner = process.argv.includes("--add-owner");
 const resetExisting = process.argv.includes("--reset");
 
 function promptLine(question) {
@@ -54,7 +55,7 @@ function promptSecret(question) {
 }
 
 async function collectAccount(role) {
-  const label = role === "hr" ? "HR" : "Admin";
+  const label = role === "hr" ? "HR" : role === "owner" ? "Owner" : "Admin";
   let username = "";
   while (!/^[a-zA-Z0-9._-]{2,32}$/.test(username)) {
     username = await promptLine(`${label} username (2-32 letters, numbers, . _ or -): `);
@@ -83,6 +84,17 @@ async function collectAccount(role) {
 try {
   await ensureStorage();
   const existingUsers = await readUsers();
+  if (addOwner) {
+    if (!["hr", "admin"].every((role) => existingUsers.some((user) => user.role === role))) {
+      throw new Error("Set up the HR and Admin accounts before adding the Owner account.");
+    }
+    if (existingUsers.some((user) => user.role === "owner")) throw new Error("An Owner account already exists.");
+    const owner = await collectAccount("owner");
+    if (existingUsers.some((user) => user.username === owner.username)) throw new Error("Choose a distinct Owner username.");
+    await writeUsers([...existingUsers, owner]);
+    process.stdout.write("\nOwner account created. Restart Daymark to enable the role restrictions.\n");
+    process.exit(0);
+  }
   if (existingUsers.length !== 0 && !resetExisting) {
     throw new Error("Accounts already exist. To replace both accounts, stop the server and run npm run setup:users -- --reset.");
   }
@@ -98,7 +110,7 @@ try {
     admin = await collectAccount("admin");
   }
 
-  await writeUsers([hr, admin]);
+  await writeUsers([hr, admin, ...existingUsers.filter((user) => user.role === "owner" && user.username !== hr.username && user.username !== admin.username)]);
   process.stdout.write("\nCreated one HR account and one admin account.\n");
 } catch (error) {
   process.stderr.write(`${error.message}\n`);
