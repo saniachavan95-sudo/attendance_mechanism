@@ -124,12 +124,6 @@ function makeCell(value) {
   return cell;
 }
 
-function activeMappings() {
-  return state.mappings.filter((mapping) =>
-    mapping.mappingStatus === "ACTIVE" && mapping.wfhTrackingEnabled,
-  );
-}
-
 function compareEmployeeIds(a, b) {
   return a.personId.localeCompare(b.personId, undefined, { numeric: true }) ||
     a.personId.localeCompare(b.personId);
@@ -147,17 +141,27 @@ function confirmRosterRemoval(mapping) {
 }
 
 function renderMappings() {
+  const count = state.mappings.length;
+  const cameraByEmployee = new Map((state.cameraTeam ?? []).map((record) => [record.personId, record]));
+  const enrolled = state.mappings.filter((mapping) => cameraByEmployee.get(mapping.personId)?.enrolled).length;
+  byId("hr-overview-camera-count").textContent = enrolled + " camera enrolled";
+  byId("hr-overview-roster-count").textContent = count + (count === 1 ? " employee" : " employees");
   const rows = byId("hr-overview-roster-rows");
   rows.replaceChildren();
   byId("hr-overview-roster-table").hidden = state.mappings.length === 0;
   byId("hr-overview-roster-empty").hidden = state.mappings.length > 0;
-  for (const mapping of state.mappings.toSorted(compareEmployeeIds)) {
+  for (const [index, mapping] of state.mappings.toSorted(compareEmployeeIds).entries()) {
     const row = document.createElement("tr");
     const action = document.createElement("td");
     const remove = document.createElement("button");
     remove.className = "secondary-button";
     remove.type = "button";
-    remove.textContent = "Delete employee";
+    remove.classList.add("hr-roster-icon-button", "hr-roster-icon-delete");
+    remove.title = "Delete employee";
+    const deleteIcon = document.createElement("span");
+    deleteIcon.className = "hr-roster-action-glyph";
+    deleteIcon.setAttribute("aria-hidden", "true");
+    remove.append(deleteIcon);
     remove.setAttribute("aria-label", "Delete " + mapping.employeeName + " from the roster");
     remove.addEventListener("click", async () => {
       if (!(await confirmRosterRemoval(mapping))) return;
@@ -176,8 +180,43 @@ function renderMappings() {
         remove.disabled = false;
       }
     });
-    action.append(remove);
+    const editEmployee = document.createElement("button");
+    editEmployee.type = "button";
+    editEmployee.className = "secondary-button";
+    editEmployee.classList.add("hr-roster-icon-button", "hr-roster-icon-edit");
+    editEmployee.title = "Edit employee";
+    const editIcon = document.createElement("span");
+    editIcon.className = "hr-roster-action-glyph";
+    editIcon.setAttribute("aria-hidden", "true");
+    editEmployee.append(editIcon);
+    editEmployee.setAttribute("aria-label", "Edit " + mapping.employeeName);
+    editEmployee.addEventListener("click", () => {
+      const form = byId("hr-roster-add-form");
+      form.dataset.editingId = mapping.personId;
+      form.elements.personId.value = mapping.personId;
+      form.elements.personId.readOnly = true;
+      form.elements.employeeName.value = mapping.employeeName;
+      form.elements.cameraReceiverLogin.value = mapping.cameraReceiverLogin ?? "";
+      byId("hr-roster-login-field").hidden = false;
+      byId("hr-roster-login-actions").hidden = false;
+      form.elements.joiningDate.value = mapping.joiningDate ?? "";
+      form.elements.employeeType.value = mapping.probationEndDate ? "probation" : "permanent";
+      form.elements.joiningDate.required = form.elements.employeeType.value === "probation";
+      byId("hr-roster-form-title").textContent = "Edit employee";
+      byId("hr-roster-cancel-edit").hidden = false;
+      byId("hr-roster-add").open = true;
+      message(byId("hr-roster-add-status"), "");
+      form.elements.employeeName.focus();
+    });
+    const actions = document.createElement("div");
+    actions.className = "hr-roster-actions";
+    actions.append(editEmployee, remove);
+    action.append(actions);
+    const camera = cameraByEmployee.get(mapping.personId);
+    const cameraStatus = camera?.connected ? "Connected" : camera?.enrolled ? "Enrolled" :
+      camera ? "Code pending" : "Unenrolled";
     row.append(
+      makeCell(index + 1),
       makeCell(mapping.personId),
       makeCell(mapping.employeeName),
       makeCell(mapping.joiningDate ? formatMeetDate(mapping.joiningDate) : null),
@@ -185,7 +224,8 @@ function renderMappings() {
       makeCell(mapping.probationEndDate ? formatMeetDate(mapping.probationEndDate) : null),
       makeCell(mapping.externalIdentityRef),
       makeCell(mapping.externalIdentityRef ? "Linked" : "Unlinked"),
-      makeCell(mapping.mappingStatus === "ACTIVE" && mapping.wfhTrackingEnabled ? "Enabled" : "Inactive"),
+      makeCell(cameraStatus),
+      makeCell(mapping.cameraReceiverLogin),
       action,
 
     );
@@ -215,8 +255,7 @@ function renderSettings() {
 }
 
 function render() {
-  byId("hr-overview-employees").textContent = String(activeMappings().length);
-  byId("hr-overview-attendance").textContent = String(state.attendance.length);
+  byId("hr-overview-employees").textContent = String(state.mappings.filter((mapping) => mapping.mappingStatus === "ACTIVE").length);
   renderMappings();
   renderSettings();
 }
@@ -311,6 +350,44 @@ function showDashboardSection(focus = false) {
 function initializeHandlers() {
   const addEmployee = byId("hr-roster-add-form");
   const addStatus = byId("hr-roster-add-status");
+  const resetEmployeeForm = () => {
+    addEmployee.reset();
+    delete addEmployee.dataset.editingId;
+    byId("hr-roster-login-field").hidden = true;
+    byId("hr-roster-login-actions").hidden = true;
+    addEmployee.elements.personId.readOnly = false;
+    addEmployee.elements.joiningDate.required = true;
+    byId("hr-roster-form-title").textContent = "Add employee";
+    byId("hr-roster-cancel-edit").hidden = true;
+    byId("hr-roster-add").open = false;
+  };
+  byId("hr-roster-cancel-edit").addEventListener("click", resetEmployeeForm);
+  const saveLogin = byId("hr-roster-save-login");
+  saveLogin.addEventListener("click", async () => {
+    const personId = addEmployee.dataset.editingId;
+    const input = addEmployee.elements.cameraReceiverLogin;
+    if (!personId || !input.reportValidity()) return;
+    const email = input.value.trim();
+    const currentLogin = state?.mappings.find((row) => row.personId === personId)?.cameraReceiverLogin ?? "";
+    if (email.toLowerCase() === currentLogin) return;
+    const confirmation = email ? "Update camera receiver access for this employee?" :
+      "Remove this employee’s camera receiver access?";
+    if (!window.confirm(confirmation)) return;
+    saveLogin.disabled = true;
+    try {
+      const saved = await requestJson("/api/hr/wfh/camera-receiver-login", putOptions({ personId, email }));
+      if (addEmployee.dataset.editingId === personId) input.value = saved.email;
+      await refreshWfhRoster();
+      message(addStatus, "Tailscale login updated.");
+    } catch (error) {
+      message(addStatus, error.message, true);
+    } finally {
+      saveLogin.disabled = false;
+    }
+  });
+  addEmployee.elements.employeeType.addEventListener("change", () => {
+    addEmployee.elements.joiningDate.required = !addEmployee.dataset.editingId || addEmployee.elements.employeeType.value === "probation";
+  });
   addEmployee.addEventListener("submit", async (event) => {
     event.preventDefault();
     const button = addEmployee.querySelector('button[type="submit"]');
@@ -318,14 +395,14 @@ function initializeHandlers() {
     button.disabled = true;
     message(addStatus, "");
     try {
-      const employee = await requestJson("/api/hr/employee-mappings", postOptions({
-        ...fields, personId: fields.personId.trim(), employeeName: fields.employeeName.trim(),
-        wfhTrackingEnabled: true,
-      }));
-      addEmployee.reset();
-      byId("hr-roster-add").open = false;
+      const id = addEmployee.dataset.editingId;
+      const profile = { employeeName: fields.employeeName.trim(), joiningDate: fields.joiningDate, employeeType: fields.employeeType };
+      const employee = id
+        ? await requestJson("/api/hr/employee-mappings/" + encodeURIComponent(id), putOptions(profile))
+        : await requestJson("/api/hr/employee-mappings", postOptions({ ...profile, personId: fields.personId.trim(), wfhTrackingEnabled: true }));
+      resetEmployeeForm();
       await refreshWfhRoster();
-      message(addStatus, employee.employeeName + " added to the roster.");
+      message(addStatus, employee.employeeName + (id ? " updated." : " added to the roster."));
     } catch (error) {
       message(addStatus, error.message, true);
     } finally {
@@ -672,10 +749,12 @@ export async function initializeWfhInterface(token) {
     initialized = true;
   }
   showDashboardSection();
+  byId("hr-overview-roster-count").textContent = "";
+  byId("hr-overview-camera-count").textContent = "";
   byId("hr-overview-roster-rows").replaceChildren();
   byId("hr-overview-roster-table").hidden = true;
   byId("hr-overview-roster-empty").hidden = true;
-  for (const id of ["hr-overview-employees", "hr-overview-attendance", "hr-overview-meet"]) byId(id).textContent = "—";
+  for (const id of ["hr-overview-employees", "hr-overview-meet"]) byId(id).textContent = "—";
   await Promise.all([
     refreshWfhRoster(),
     requestJson("/api/hr/wfh/meet-setup").then(renderMeetSetup).catch((error) => {

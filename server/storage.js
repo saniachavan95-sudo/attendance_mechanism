@@ -87,6 +87,30 @@ export function saveRegisteredMeetEmail(personId, email) {
   });
 }
 
+export async function readCameraReceiverLogins() {
+  return readJsonFile(path.join(getDataDirectory(), "camera-receiver-logins.json"), {});
+}
+
+export function saveCameraReceiverLogin(personId, email) {
+  email = email.trim().toLowerCase();
+  if (email.length > 254 || (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    throw new TypeError("Enter a valid Tailscale login email.");
+  }
+  return serializeWfhWrite(async () => {
+    if (!(await listEmployeeMappings()).some((row) => row.personId === personId && row.mappingStatus === "ACTIVE")) {
+      throw new TypeError("Select an active roster employee.");
+    }
+    const logins = new Map(Object.entries(await readCameraReceiverLogins()));
+    if (email && [...logins].some(([id, login]) => id !== personId && login === email)) {
+      throw new TypeError("That Tailscale login is already assigned to another employee.");
+    }
+    if (email) logins.set(personId, email);
+    else logins.delete(personId);
+    await writeJsonAtomically(path.join(getDataDirectory(), "camera-receiver-logins.json"), Object.fromEntries(logins));
+    return email;
+  });
+}
+
 function getPaths() {
   const directory = getDataDirectory();
   return {
@@ -377,7 +401,7 @@ function validateMappingInput(value) {
   const profile = {};
   if (value.joiningDate !== undefined || value.employeeType !== undefined) {
     if (!["permanent", "probation"].includes(value.employeeType)) throw new TypeError("Select an employee type.");
-    probationEndFromJoiningDate(value.joiningDate);
+    if (value.employeeType === "probation" || value.joiningDate !== "") probationEndFromJoiningDate(value.joiningDate);
     Object.assign(profile, { joiningDate: value.joiningDate, employeeType: value.employeeType });
   }
   return {
@@ -990,7 +1014,7 @@ export async function updateEmployeeMapping(personId, changes) {
   assertKeys(
     changes,
     [],
-    ["employeeName", "externalIdentityRef", "department", "wfhTrackingEnabled", "mappingStatus"],
+    ["employeeName", "externalIdentityRef", "department", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType"],
     "The employee mapping update",
   );
   await ensureStorage();
@@ -998,12 +1022,14 @@ export async function updateEmployeeMapping(personId, changes) {
     const paths = getPaths();
     const records = await readWfhCollection(paths.employeeMappings, validateStoredMapping, "employee mapping");
     const index = records.findIndex((item) => item.personId === personId);
-    if (index < 0) return null;
+    if (index < 0 || (await readRetiredEmployeeIds()).includes(personId)) return null;
     const current = records[index];
     const updated = validateStoredMapping({
       ...current,
       ...validateMappingInput({
         personId,
+        joiningDate: changes.joiningDate ?? current.joiningDate,
+        employeeType: changes.employeeType ?? current.employeeType,
         employeeName: Object.hasOwn(changes, "employeeName") ? changes.employeeName : current.employeeName,
         externalIdentityRef: Object.hasOwn(changes, "externalIdentityRef")
           ? changes.externalIdentityRef
@@ -1025,6 +1051,14 @@ export async function updateEmployeeMapping(personId, changes) {
     }
     records[index] = updated;
     await writeJsonAtomically(paths.employeeMappings, records);
+    if (Object.hasOwn(changes, "employeeType") || Object.hasOwn(changes, "joiningDate")) {
+      const file = path.join(paths.directory, "paid-leave-probation.json");
+      const overrides = await readJsonFile(file, {});
+      if (Object.hasOwn(overrides, personId)) {
+        delete overrides[personId];
+        await writeJsonAtomically(file, overrides);
+      }
+    }
     return updated;
   });
 }

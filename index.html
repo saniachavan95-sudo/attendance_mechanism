@@ -143,31 +143,33 @@
                 <dl class="hr-overview-metrics">
                   <div><dt>Saved reports</dt><dd id="hr-overview-reports">—</dd></div>
   
-                  <div><dt>WFH-enabled employees</dt><dd id="hr-overview-employees">—</dd></div>
-  
-                  <div><dt>Saved WFH entries</dt><dd id="hr-overview-attendance">—</dd></div>
+                  <div><dt>Active employees</dt><dd id="hr-overview-employees">—</dd></div>
+
   
                   <div><dt>Google Meet</dt><dd id="hr-overview-meet" class="hr-overview-connection">—</dd></div>
                 </dl>
               </section>
               <section class="panel hr-overview-roster" aria-labelledby="hr-overview-roster-title">
-                <h2 id="hr-overview-roster-title">WFH employee roster</h2>
+                <h2 id="hr-overview-roster-title">WFH employee roster <span id="hr-overview-roster-count" class="hr-roster-count"></span> <span id="hr-overview-camera-count" class="hr-roster-count"></span></h2>
                 <details id="hr-roster-add" class="wfh-testing">
-                  <summary>Add employee</summary>
+                  <summary id="hr-roster-form-title">Add employee</summary>
                   <form id="hr-roster-add-form" class="wfh-form">
                     <label>Biometric Person ID <input name="personId" maxlength="128" required /></label>
                     <label>Full name <input name="employeeName" maxlength="160" required /></label>
                     <label>Joining date <input name="joiningDate" type="date" required /></label>
                     <label>Employee type <select name="employeeType" required><option value="">Select type</option><option value="permanent">Permanent employee</option><option value="probation">Probation employee</option></select></label>
+                    <label id="hr-roster-login-field" hidden>Tailscale sign-in email <input name="cameraReceiverLogin" type="email" maxlength="254" /></label>
+                    <div id="hr-roster-login-actions" class="wfh-form-actions" hidden><button id="hr-roster-save-login" type="button" class="secondary-button">Save Tailscale login</button></div>
                     <button class="primary-button" type="submit">Save employee</button>
+                    <button id="hr-roster-cancel-edit" class="secondary-button" type="button" hidden>Cancel edit</button>
                   </form>
                 </details>
                 <p id="hr-roster-add-status" class="wfh-help" role="status" hidden></p>
 
                 <p id="hr-overview-roster-empty" class="wfh-help" hidden>No employees in the roster.</p>
-                <div id="hr-overview-roster-table" class="table-wrap" hidden>
+                <div id="hr-overview-roster-table" class="table-wrap" tabindex="0" role="region" aria-labelledby="hr-overview-roster-title" hidden>
                   <table class="workbooks-table">
-                    <thead><tr><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Joining date</th><th scope="col">Employee type</th><th scope="col">Probation end</th><th scope="col">Google user ID</th><th scope="col">Google Meet</th><th scope="col">WFH</th><th scope="col">Actions</th></tr></thead>
+                    <thead><tr><th scope="col">No.</th><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Joining date</th><th scope="col">Employee type</th><th scope="col">Probation end</th><th scope="col">Google user ID</th><th scope="col">Google Meet</th><th scope="col">Camera monitoring</th><th scope="col">Tailscale login</th><th scope="col">Actions</th></tr></thead>
                     <tbody id="hr-overview-roster-rows"></tbody>
                   </table>
                 </div>

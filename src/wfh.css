@@ -146,6 +146,7 @@
 
 .hr-overview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   margin: 26px 0 30px;
 }
@@ -273,6 +274,7 @@
 }
 
 .hr-overview-roster {
+  min-width: 0;
   padding: 18px;
 }
 
@@ -282,7 +284,9 @@
 }
 
 #hr-overview-roster-table {
+  max-width: 100%;
   max-height: 340px;
+  margin-top: 12px;
   overflow: auto;
 }
 
@@ -292,8 +296,24 @@
   z-index: 1;
 }
 
+#hr-overview-roster-table th,
+#hr-overview-roster-table td {
+  padding: 9px 11px;
+}
+
 #hr-overview-roster-table td {
   font-size: 12px;
+}
+
+.hr-roster-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hr-roster-actions .secondary-button {
+  min-height: 32px;
+  padding-inline: 8px;
 }
 
 .hr-overview-metrics .hr-overview-connection {
@@ -770,4 +790,78 @@
   color: #fff;
   background: #a11b25;
   border-color: #a11b25;
+}
+
+.hr-roster-count:not(:empty) {
+  display: inline-block;
+  margin-inline-start: 8px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 12px;
+  letter-spacing: normal;
+}
+
+.hr-roster-actions .hr-roster-icon-button {
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+}
+
+.hr-roster-actions .hr-roster-icon-edit { color: #667580; }
+.hr-roster-actions .hr-roster-icon-delete { color: #be2633; }
+.hr-roster-actions .hr-roster-icon-edit:hover { color: var(--ink); }
+.hr-roster-actions .hr-roster-icon-delete:hover { color: #be2633; }
+
+:root[data-theme="dark"] .hr-roster-actions .hr-roster-icon-edit { color: #a1b0bc; }
+:root[data-theme="dark"] .hr-roster-actions .hr-roster-icon-delete { color: #ff727c; }
+
+.hr-roster-action-glyph {
+  position: relative;
+  display: inline-block;
+}
+
+.hr-roster-icon-edit .hr-roster-action-glyph {
+  width: 14px;
+  height: 5px;
+  border: 1.5px solid currentColor;
+  border-radius: 1px;
+  transform: rotate(-45deg);
+}
+.hr-roster-icon-edit .hr-roster-action-glyph::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: -1px;
+  border: 2.5px solid transparent;
+  border-right: 3px solid currentColor;
+  border-left: 0;
+}
+.hr-roster-icon-delete .hr-roster-action-glyph {
+  width: 10px;
+  height: 10px;
+  margin-top: 4px;
+  border: 2px solid currentColor;
+  border-top: 0;
+  border-radius: 0 0 2px 2px;
+}
+.hr-roster-icon-delete .hr-roster-action-glyph::before,
+.hr-roster-icon-delete .hr-roster-action-glyph::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  background: currentColor;
+}
+.hr-roster-icon-delete .hr-roster-action-glyph::before {
+  top: -2px;
+  width: 14px;
+  height: 1.5px;
+}
+.hr-roster-icon-delete .hr-roster-action-glyph::after {
+  top: -4px;
+  width: 5px;
+  height: 2px;
+  border-radius: 1px 1px 0 0;
 }

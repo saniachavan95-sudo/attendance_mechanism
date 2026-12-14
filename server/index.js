@@ -33,6 +33,8 @@ import {
   parseMeetCode,
   readMeetSetup,
   readRegisteredMeetEmails,
+  readCameraReceiverLogins,
+  saveCameraReceiverLogin,
   saveRegisteredMeetEmail,
   readPaidLeaveClosingBalances,
   readPaidLeaveProbation,
@@ -443,13 +445,13 @@ app.put(
   requireCsrfToken,
   asyncRoute(async (req, res) => {
     if (!containsOnlyKeys(req.body, [
-      "employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus",
+      "employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType",
     ])) {
       return res.status(400).json({ error: "The employee mapping update contains unsupported fields." });
     }
     try {
       const changes = {};
-      for (const key of ["employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus"]) {
+      for (const key of ["employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType"]) {
         if (Object.hasOwn(req.body ?? {}, key)) changes[key] = req.body[key];
       }
       const mapping = await updateEmployeeMapping(req.params.personId, changes);
@@ -538,7 +540,7 @@ app.get(
   requireAuthentication,
   requireRole("hr"),
   asyncRoute(async (req, res) => {
-    const [attendance, mappings, settings, syncHistory, cameraTeam, emails, probationEnds] = await Promise.all([
+    const [attendance, mappings, settings, syncHistory, cameraTeam, emails, probationEnds, cameraLogins] = await Promise.all([
       listWfhAttendance(),
       hrEmployeeDirectory(req.session.username).then(enableWfhRoster),
       readWfhSettings(),
@@ -546,6 +548,7 @@ app.get(
       cameraTeamStatus(),
       readRegisteredMeetEmails(),
       readPaidLeaveProbation(),
+      readCameraReceiverLogins(),
     ]);
     const cameraTest = isLocalCameraRequest(req) ? cameraPilotSnapshot() : null;
     return res.json({
@@ -559,6 +562,7 @@ app.get(
         ...mapping,
         registeredEmail: emails.get(mapping.personId) ?? null,
         probationEndDate: probationEnds[mapping.personId] ?? null,
+        cameraReceiverLogin: cameraLogins[mapping.personId] ?? null,
       })),
       cameraEvents: [],
       cameraOffByDay: [],
@@ -1083,6 +1087,16 @@ app.post(
       sourceReportId: source.record.id,
     });
     return res.status(201).json(workbookResponse(record));
+  }),
+);
+
+app.put("/api/hr/wfh/camera-receiver-login", requireAuthentication, requireRole("hr"), requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const { personId, email } = req.body ?? {};
+    if (typeof personId !== "string" || typeof email !== "string") {
+      return res.status(400).json({ error: "Select an employee and enter their Tailscale login." });
+    }
+    return res.json({ email: await saveCameraReceiverLogin(personId, email) });
   }),
 );
 
