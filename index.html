@@ -167,7 +167,7 @@
                 <p id="hr-overview-roster-empty" class="wfh-help" hidden>No employees in the roster.</p>
                 <div id="hr-overview-roster-table" class="table-wrap" hidden>
                   <table class="workbooks-table">
-                    <thead><tr><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Joining date</th><th scope="col">Employee type</th><th scope="col">Probation end</th><th scope="col">Google user ID</th><th scope="col">Google Meet</th><th scope="col">WFH</th></tr></thead>
+                    <thead><tr><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Joining date</th><th scope="col">Employee type</th><th scope="col">Probation end</th><th scope="col">Google user ID</th><th scope="col">Google Meet</th><th scope="col">WFH</th><th scope="col">Actions</th></tr></thead>
                     <tbody id="hr-overview-roster-rows"></tbody>
                   </table>
                 </div>
@@ -439,6 +439,16 @@
           </div>
         </section>
 
+        <dialog id="hr-roster-delete-dialog" class="wfh-delete-dialog" aria-labelledby="hr-roster-delete-title" aria-describedby="hr-roster-delete-description">
+          <form method="dialog">
+            <h2 id="hr-roster-delete-title">Delete employee?</h2>
+            <p id="hr-roster-delete-description"></p>
+            <div class="wfh-delete-actions">
+              <button class="secondary-button" value="cancel" autofocus>Cancel</button>
+              <button class="secondary-button button-danger" value="delete">Delete employee</button>
+            </div>
+          </form>
+        </dialog>
         <dialog id="workbook-preview-dialog" class="workbook-preview-dialog" aria-labelledby="workbook-preview-title">
           <div class="workbook-preview-shell">
             <div class="workbook-preview-header">

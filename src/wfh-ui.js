@@ -135,6 +135,17 @@ function compareEmployeeIds(a, b) {
     a.personId.localeCompare(b.personId);
 }
 
+function confirmRosterRemoval(mapping) {
+  const dialog = byId("hr-roster-delete-dialog");
+  byId("hr-roster-delete-description").textContent =
+    "Remove " + mapping.employeeName + " (" + mapping.personId + ") from the active roster and future imports? Saved attendance and reports will be kept.";
+  dialog.returnValue = "cancel";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "delete"), { once: true });
+  });
+}
+
 function renderMappings() {
   const rows = byId("hr-overview-roster-rows");
   rows.replaceChildren();
@@ -142,6 +153,30 @@ function renderMappings() {
   byId("hr-overview-roster-empty").hidden = state.mappings.length > 0;
   for (const mapping of state.mappings.toSorted(compareEmployeeIds)) {
     const row = document.createElement("tr");
+    const action = document.createElement("td");
+    const remove = document.createElement("button");
+    remove.className = "secondary-button";
+    remove.type = "button";
+    remove.textContent = "Delete employee";
+    remove.setAttribute("aria-label", "Delete " + mapping.employeeName + " from the roster");
+    remove.addEventListener("click", async () => {
+      if (!(await confirmRosterRemoval(mapping))) return;
+      const status = byId("hr-roster-add-status");
+      remove.disabled = true;
+      message(status, "");
+      try {
+        await requestJson("/api/hr/employee-mappings/" + encodeURIComponent(mapping.personId), {
+          method: "DELETE", headers: { "X-CSRF-Token": csrfToken },
+        });
+        await refreshWfhRoster();
+        message(status, mapping.employeeName + " removed from the roster.");
+      } catch (error) {
+        message(status, error.message, true);
+      } finally {
+        remove.disabled = false;
+      }
+    });
+    action.append(remove);
     row.append(
       makeCell(mapping.personId),
       makeCell(mapping.employeeName),
@@ -151,6 +186,7 @@ function renderMappings() {
       makeCell(mapping.externalIdentityRef),
       makeCell(mapping.externalIdentityRef ? "Linked" : "Unlinked"),
       makeCell(mapping.mappingStatus === "ACTIVE" && mapping.wfhTrackingEnabled ? "Enabled" : "Inactive"),
+      action,
 
     );
     rows.append(row);

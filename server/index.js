@@ -38,6 +38,7 @@ import {
   readPaidLeaveProbation,
   savePaidLeaveProbation,
   readRetiredEmployeeIds,
+  removeEmployeeFromRoster,
   readWfhSettings,
   readEmployeeSchedules,
   readSessions,
@@ -423,6 +424,15 @@ app.post(
       if (error.message.includes("already mapped")) return res.status(409).json({ error: error.message });
       throw error;
     }
+  }),
+);
+
+app.delete("/api/hr/employee-mappings/:personId", requireAuthentication, requireRole("hr"), requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    if (!(await removeEmployeeFromRoster(req.params.personId))) {
+      return res.status(404).json({ error: "Employee not found." });
+    }
+    return res.json({ removed: true });
   }),
 );
 

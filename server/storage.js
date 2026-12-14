@@ -649,9 +649,10 @@ export async function saveApprovedMeetAttendance(approvedRows) {
     const created = [];
     const skipped = [];
     const now = new Date().toISOString();
+    const retired = new Set(await readRetiredEmployeeIds());
     for (const row of approvedRows) {
       const key = row.personId + ":" + row.attendanceDate;
-      const mapping = mappings.find((item) => item.personId === row.personId &&
+      const mapping = mappings.find((item) => !retired.has(row.personId) && item.personId === row.personId &&
         item.externalIdentityRef === row.googleUser && item.mappingStatus === "ACTIVE" && item.wfhTrackingEnabled);
       if (!mapping || existing.has(key) || !row.checkInAt || !row.checkOutAt) {
         skipped.push({
@@ -770,7 +771,9 @@ export async function updateWfhAttendance(id, changes, audit = null) {
 
 export async function listEmployeeMappings() {
   await ensureStorage();
-  return readWfhCollection(getPaths().employeeMappings, validateStoredMapping, "employee mapping");
+  const retired = new Set(await readRetiredEmployeeIds());
+  const rows = await readWfhCollection(getPaths().employeeMappings, validateStoredMapping, "employee mapping");
+  return rows.filter((row) => !retired.has(row.personId));
 }
 
 export async function readRetiredEmployeeIds() {
@@ -781,6 +784,19 @@ export async function readRetiredEmployeeIds() {
     throw new Error("The retired employee list is invalid.");
   }
   return ids;
+}
+
+export async function removeEmployeeFromRoster(personId) {
+  const id = validatedText(personId, "Person ID", 128);
+  await ensureStorage();
+  return serializeWfhWrite(async () => {
+    const retired = await readRetiredEmployeeIds();
+    if (retired.includes(id)) return true;
+    const mappings = await readWfhCollection(getPaths().employeeMappings, validateStoredMapping, "employee mapping");
+    if (!mappings.some((row) => row.personId === id)) return false;
+    await writeJsonAtomically(getPaths().retiredEmployees, [...retired, id]);
+    return true;
+  });
 }
 
 // Run with the Daymark server stopped so other writers cannot restore deleted records.
