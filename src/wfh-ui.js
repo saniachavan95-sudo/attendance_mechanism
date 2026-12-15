@@ -1,3 +1,4 @@
+import { initializeMeetVisuals } from "./meet-visuals.js";
 import { dailyMeetSeconds, meetSessionInterval } from "./meet-duration.js";
 
 const byId = (id) => document.getElementById(id);
@@ -144,6 +145,135 @@ function confirmRosterRemoval(mapping) {
   });
 }
 
+let rosterView = "chart";
+
+function renderRosterView() {
+  const hasEmployees = Boolean(state?.mappings.length) && Boolean(csrfToken);
+  const showCards = rosterView === "cards";
+  const showChart = rosterView === "chart";
+  byId("hr-attendance-view-controls").hidden = !hasEmployees;
+  byId("hr-attendance-chart").hidden = !hasEmployees || !showChart;
+  byId("hr-attendance-cards").hidden = !hasEmployees || !showCards;
+  byId("hr-overview-roster-table").hidden = !hasEmployees || rosterView !== "table";
+  byId("hr-attendance-month-label").hidden = rosterView === "table";
+  byId("hr-attendance-chart-view").setAttribute("aria-pressed", String(showChart));
+  byId("hr-attendance-card-view").setAttribute("aria-pressed", String(showCards));
+  byId("hr-attendance-table-view").setAttribute("aria-pressed", String(rosterView === "table"));
+  if (!hasEmployees || rosterView === "table") return;
+  const picker = byId("hr-attendance-month");
+  if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(picker.value)) picker.value = todayInIndia().slice(0, 7);
+  const month = picker.value;
+  const savedDays = savedAttendanceDays(month);
+  if (showChart) renderAttendanceChart(savedDays);
+  else renderAttendanceCards(month, savedDays);
+}
+
+function savedAttendanceDays(month) {
+  const savedDays = new Map();
+  for (const record of state.attendance ?? []) {
+    if (record.status !== "WFH" || !record.attendanceDate.startsWith(month + "-")) continue;
+    if (!savedDays.has(record.personId)) savedDays.set(record.personId, new Set());
+    savedDays.get(record.personId).add(Number(record.attendanceDate.slice(-2)));
+  }
+  return savedDays;
+}
+
+function renderAttendanceChart(savedDays) {
+  const employees = state.mappings.map((employee) => ({
+    ...employee, days: savedDays.get(employee.personId)?.size ?? 0,
+  })).sort((a, b) => b.days - a.days || compareEmployeeIds(a, b));
+  const maximum = Math.max(5, Math.ceil(employees[0].days / 5) * 5);
+  const axis = document.createElement("div");
+  axis.className = "attendance-chart-scale";
+  for (let count = 0; count <= maximum; count += maximum / 5) {
+    const tick = document.createElement("span");
+    tick.textContent = String(count);
+    axis.append(tick);
+  }
+  byId("hr-attendance-chart-axis").replaceChildren(axis);
+  const rows = employees.map((employee) => {
+    const row = document.createElement("li");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "attendance-chart-row";
+    button.setAttribute("aria-label", employee.employeeName + " (" + employee.personId +
+      "), " + employee.days + " saved WFH days. View calendar.");
+    const name = document.createElement("span");
+    name.className = "attendance-chart-name";
+    name.textContent = employee.employeeName + " (" + employee.personId + ")";
+    const track = document.createElement("span");
+    track.className = "attendance-chart-track";
+    track.setAttribute("aria-hidden", "true");
+    const bar = document.createElement("span");
+    bar.style.width = (employee.days / maximum * 100) + "%";
+    track.append(bar);
+    const value = document.createElement("strong");
+    value.textContent = String(employee.days);
+    value.setAttribute("aria-hidden", "true");
+    button.append(name, track, value);
+    button.addEventListener("click", () => {
+      rosterView = "cards";
+      renderRosterView();
+      [...byId("hr-attendance-card-grid").children]
+        .find((card) => card.dataset.personId === employee.personId)?.focus();
+    });
+    row.append(button);
+    return row;
+  });
+  byId("hr-attendance-chart-rows").replaceChildren(...rows);
+}
+
+function renderAttendanceCards(month, savedDays) {
+  const first = new Date(month + "-01T00:00:00Z");
+  const last = new Date(first);
+  last.setUTCMonth(last.getUTCMonth() + 1, 0);
+  const offset = (first.getUTCDay() + 6) % 7;
+  const dayName = new Intl.DateTimeFormat("en-IN", { dateStyle: "long", timeZone: "UTC" });
+  const fragment = document.createDocumentFragment();
+  for (const employee of state.mappings.toSorted(compareEmployeeIds)) {
+    const days = savedDays.get(employee.personId) ?? new Set();
+    const card = document.createElement("article");
+    card.className = "attendance-card";
+    card.dataset.personId = employee.personId;
+    card.tabIndex = -1;
+    const heading = document.createElement("h3");
+    heading.textContent = employee.employeeName + " (" + employee.personId + ")";
+    const total = document.createElement("p");
+    total.className = "attendance-card-total";
+    total.textContent = days.size + (days.size === 1 ? " saved WFH day" : " saved WFH days");
+    const weekdays = document.createElement("div");
+    weekdays.className = "attendance-card-calendar";
+    weekdays.setAttribute("aria-hidden", "true");
+    for (const label of ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) {
+      const weekday = document.createElement("span");
+      weekday.textContent = label;
+      weekdays.append(weekday);
+    }
+    const calendar = document.createElement("ol");
+    calendar.className = "attendance-card-calendar";
+    calendar.setAttribute("aria-label", "WFH records by date");
+    for (let day = 1; day <= last.getUTCDate(); day += 1) {
+      const item = document.createElement("li");
+      if (day === 1) item.style.gridColumnStart = String(offset + 1);
+      const date = new Date(first);
+      date.setUTCDate(day);
+      item.title = dayName.format(date) + (days.has(day) ? " · Saved WFH" : " · No saved WFH");
+      item.classList.toggle("has-wfh", days.has(day));
+      const dayNumber = document.createElement("span");
+      dayNumber.textContent = String(day);
+      dayNumber.setAttribute("aria-hidden", "true");
+      const accessibleDate = document.createElement("span");
+      accessibleDate.className = "visually-hidden";
+      accessibleDate.textContent = item.title;
+      item.append(dayNumber, accessibleDate);
+      calendar.append(item);
+    }
+    card.append(heading, total, weekdays, calendar);
+    fragment.append(card);
+  }
+  byId("hr-attendance-card-grid").replaceChildren(fragment);
+}
+
 function renderMappings() {
   const count = state.mappings.length;
   const cameraByEmployee = new Map((state.cameraTeam ?? []).map((record) => [record.personId, record]));
@@ -152,7 +282,7 @@ function renderMappings() {
   byId("hr-overview-roster-count").textContent = count + (count === 1 ? " employee" : " employees");
   const rows = byId("hr-overview-roster-rows");
   rows.replaceChildren();
-  byId("hr-overview-roster-table").hidden = state.mappings.length === 0;
+  renderRosterView();
   byId("hr-overview-roster-empty").hidden = state.mappings.length > 0;
   for (const [index, mapping] of state.mappings.toSorted(compareEmployeeIds).entries()) {
     const row = document.createElement("tr");
@@ -354,6 +484,19 @@ function showDashboardSection(focus = false) {
 }
 
 function initializeHandlers() {
+  byId("hr-attendance-chart-view").addEventListener("click", () => {
+    rosterView = "chart";
+    renderRosterView();
+  });
+  byId("hr-attendance-card-view").addEventListener("click", () => {
+    rosterView = "cards";
+    renderRosterView();
+  });
+  byId("hr-attendance-table-view").addEventListener("click", () => {
+    rosterView = "table";
+    renderRosterView();
+  });
+  byId("hr-attendance-month").addEventListener("change", renderRosterView);
   const addEmployee = byId("hr-roster-add-form");
   const addStatus = byId("hr-roster-add-status");
   const resetEmployeeForm = () => {
@@ -494,6 +637,7 @@ function initializeHandlers() {
   const saveButton = byId("wfh-meet-save");
   const saveStatus = byId("wfh-meet-save-status");
   const previewStatus = byId("wfh-meet-status");
+  const meetVisuals = initializeMeetVisuals();
   let reviewVersion = 0;
   let meetPreviewId = null;
   let savingMeet = false;
@@ -530,6 +674,7 @@ function initializeHandlers() {
     meetRows.replaceChildren();
     saveStatus.textContent = "";
     previewStatus.textContent = "";
+    meetVisuals.clear();
     updateSaveButton();
   };
   clearMeetReview = resetMeetReview;
@@ -607,6 +752,7 @@ function initializeHandlers() {
       approvalForm.hidden = eligibleRows.size === 0;
       if (employeesInPreview.has(selectedEmployee)) employeeFilter.value = selectedEmployee;
       filterMeetRows();
+      meetVisuals.update(preview.rows, today, refreshedAt, meetFrom.value <= today && meetTo.value >= today);
       const skipped = preview.skippedParticipants
         ? " Skipped " + preview.skippedParticipants + " participant record(s) without a usable Google identity."
         : "";
@@ -771,6 +917,11 @@ export async function initializeWfhInterface(token) {
 
 export function resetWfhInterface() {
   csrfToken = "";
+  rosterView = "chart";
+  byId("hr-attendance-chart-rows").replaceChildren();
+  byId("hr-attendance-month").value = "";
+  byId("hr-attendance-card-grid").replaceChildren();
+  renderRosterView();
   meetConnected = false;
   clearMeetReview();
   byId("wfh-camera-team-code").value = "";

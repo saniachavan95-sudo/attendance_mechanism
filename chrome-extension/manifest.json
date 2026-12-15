@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Daymark Camera Monitor - Remote team",
+  "version": "1.4.0",
+  "description": "Send paired WFH Meet camera state through the private Daymark receiver.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://reebootz.taile41167.ts.net/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://meet.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

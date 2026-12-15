@@ -3,6 +3,9 @@ export function createOwnerReview(requestJson, getCsrf, refreshSharedViews) {
   const dialog = document.querySelector("#owner-review-dialog");
   const body = document.querySelector("#owner-review-changes");
   const status = document.querySelector("#owner-review-status");
+  const keep = document.querySelector("#owner-review-keep");
+  const feedback = document.querySelector("#owner-review-feedback");
+  let feedbackTimer;
   let enabled = false;
   let promptTimer;
   let active = false;
@@ -13,10 +16,14 @@ export function createOwnerReview(requestJson, getCsrf, refreshSharedViews) {
 
   async function load() {
     body.replaceChildren();
+    keep.hidden = true;
     status.textContent = "Loading private changes…";
     try {
       const changes = await requestJson("/api/owner/review");
-      status.textContent = changes.length ? "Choose which changes to share with HR." : "No private changes to review.";
+      status.textContent = changes.length
+        ? "These changes are saved on your PC. Choose Share with HR for any change you want HR to see."
+        : "No private changes to review.";
+      keep.hidden = changes.length === 0;
       for (const change of changes) {
         const entry = document.createElement("article");
         entry.className = "wfh-sync-proposal";
@@ -59,7 +66,7 @@ export function createOwnerReview(requestJson, getCsrf, refreshSharedViews) {
         form.append(share);
         form.addEventListener("submit", async (event) => {
           event.preventDefault();
-          if (active || !window.confirm("Share this change with HR now?")) return;
+          if (active) return;
           active = true;
           share.disabled = true;
           try {
@@ -68,9 +75,13 @@ export function createOwnerReview(requestJson, getCsrf, refreshSharedViews) {
               headers: { "Content-Type": "application/json", "X-CSRF-Token": getCsrf() },
               body: JSON.stringify({ choices: Object.fromEntries(choices) }),
             });
-            await load();
+            const remaining = await load();
+            if (remaining === 0 && dialog.open) dialog.close();
+            feedback.textContent = "Change shared with HR.";
+            feedback.hidden = false;
+            clearTimeout(feedbackTimer);
+            feedbackTimer = setTimeout(() => { feedback.hidden = true; }, 4500);
             await refreshSharedViews();
-            status.textContent = "Change reviewed. " + status.textContent;
           } catch (error) {
             await load();
             status.textContent = error.message;
@@ -82,12 +93,15 @@ export function createOwnerReview(requestJson, getCsrf, refreshSharedViews) {
         entry.append(heading, fields, form);
         body.append(entry);
       }
+      return changes.length;
     } catch (error) {
       status.textContent = error.message;
+      return null;
     }
   }
 
   async function show() {
+    clearTimeout(promptTimer);
     if (!enabled || dialog.open) return;
     dialog.showModal();
     await load();
@@ -95,13 +109,9 @@ export function createOwnerReview(requestJson, getCsrf, refreshSharedViews) {
 
   open.addEventListener("click", show);
   window.addEventListener("daymark-private-change", () => {
-    if (!enabled) return;
-    open.textContent = "Review private changes";
+    if (!enabled || dialog.open) return;
     clearTimeout(promptTimer);
-    promptTimer = setTimeout(() => {
-      if (enabled && !document.querySelector("dialog[open]") &&
-          window.confirm("Saved on your PC only. Review this change to share it with HR now?")) show();
-    }, 500);
+    promptTimer = setTimeout(show, 500);
   });
 
   return {
@@ -110,6 +120,8 @@ export function createOwnerReview(requestJson, getCsrf, refreshSharedViews) {
       open.hidden = !value;
       if (!value) {
         clearTimeout(promptTimer);
+        clearTimeout(feedbackTimer);
+        feedback.hidden = true;
         if (dialog.open) dialog.close();
         body.replaceChildren();
       }

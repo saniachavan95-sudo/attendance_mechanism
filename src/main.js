@@ -1,4 +1,5 @@
 import { applyWorkbookPaidLeaveBalances } from "./workbook-paid-leave.js";
+import { showWorkbookInfographic } from "./workbook-infographic.js";
 import { reportDayNumber } from "./reports.js";
 import { excelClockDateSeconds } from "./work-duration.js";
 import {
@@ -8,6 +9,7 @@ import {
 } from "./attendance.js";
 import {
   extractDetailedReportEmployees,
+  extractSimplifiedReportEmployees,
   consolidateSimplifiedReportHeader,
   fillSimplifiedReportTemplate,
 } from "./reports.js";
@@ -117,7 +119,7 @@ function applyTheme(theme) {
   elements.themeToggle.setAttribute("aria-label", `Switch to ${isDark ? "light" : "dark"} theme`);
   elements.themeToggle.setAttribute("aria-pressed", String(isDark));
   elements.themeToggleLabel.textContent = `${isDark ? "Light" : "Dark"} mode`;
-  document.querySelector('meta[name="theme-color"]').content = isDark ? "#151726" : "#f5f5fc";
+  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--page").trim();
 }
 
 function initializeTheme() {
@@ -317,7 +319,8 @@ function renderWorkbooks(records) {
     downloadLink.className = "download-link";
     downloadLink.href = `/api/workbooks/${encodeURIComponent(record.id)}/download`;
     downloadLink.textContent = "Download";
-    downloadCell.append(downloadLink);
+    downloadCell.className = "hr-report-actions";
+    downloadCell.append(createWorkbookInfographicButton(record, true), downloadLink);
     row.append(downloadCell);
     elements.workbooksBody.append(row);
   }
@@ -354,6 +357,7 @@ function renderHrWorkbooks(records) {
     actionCell.append(previewButton);
 
     if (isSimplified) {
+      actionCell.append(createWorkbookInfographicButton(record));
       if (record.status === "draft" && !record.stale) {
         const publishButton = document.createElement("button");
         publishButton.className = "publish-button";
@@ -547,10 +551,33 @@ function renderWorkbookPreview(workbook, { simplified = false } = {}) {
       (limitsReached ? " Download the workbook to review the full report." : "");
 }
 
-async function loadHrWorkbook(id) {
-  const response = await fetch(`/api/hr/workbooks/${encodeURIComponent(id)}/preview`, {
-    credentials: "same-origin",
-  });
+function createWorkbookInfographicButton(record, admin = false) {
+  const button = document.createElement("button");
+  button.className = "secondary-button";
+  button.type = "button";
+  button.textContent = "Infographic";
+  button.setAttribute("aria-label", "View infographic for " + record.filename);
+  button.addEventListener("click", () => openWorkbookInfographic(record, button, admin));
+  return button;
+}
+
+async function openWorkbookInfographic(record, button, admin) {
+  button.disabled = true;
+  try {
+    const workbook = await loadHrWorkbook(record.id, admin);
+    showWorkbookInfographic(record, extractSimplifiedReportEmployees(workbook));
+  } catch (error) {
+    setMessage(admin ? elements.adminError : elements.hrWorkbooksError,
+      error instanceof Error ? error.message : "The workbook infographic could not be opened.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function loadHrWorkbook(id, admin = false) {
+  const encodedId = encodeURIComponent(id);
+  const url = admin ? "/api/workbooks/" + encodedId + "/download" : "/api/hr/workbooks/" + encodedId + "/preview";
+  const response = await fetch(url, { credentials: "same-origin" });
   if (!response.ok) {
     let payload;
     try {

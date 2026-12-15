@@ -5,6 +5,7 @@ import {
   countScheduleLateMarks,
   calculateAfterLateWorkingDays,
   getLateMarkBaseline,
+  readDailyLateMarkOverrides,
   getEmployeeWorkSchedule,
   halfDaysFromLateMarks,
 } from "./late-marks.js";
@@ -139,7 +140,9 @@ export function extractDetailedReportEmployees(workbook) {
       checkOuts.push(checkOut);
     }
     const schedule = getEmployeeWorkSchedule(workbook, personId);
-    const lateMarks = lateMarkBaseline + countScheduleLateMarks(checkIns, checkOuts, schedule.fixedCheckIn);
+    const lateMarks = lateMarkBaseline + countScheduleLateMarks(
+      checkIns, checkOuts, schedule.fixedCheckIn, readDailyLateMarkOverrides(workbook, personId),
+    );
     const statusValues = Array.from({ length: totalDays }, (_, index) =>
       cellText(sheet.getCell(statusRow, FIRST_DAY_COLUMN + index).value),
     );
@@ -208,6 +211,36 @@ function simplifiedColumns(sheet) {
     throw new Error("The simplified-report template is missing one or more required columns.");
   }
   return columns;
+}
+
+export function extractSimplifiedReportEmployees(workbook) {
+  const sheet = workbook.worksheets[0];
+  if (!sheet) throw new Error("The simplified report does not contain a worksheet.");
+  const columns = simplifiedColumns(sheet);
+  const employees = [];
+  for (let row = 2; row <= sheet.rowCount; row += 1) {
+    const nameCell = sheet.getCell(row, columns.name);
+    if (nameCell.isMerged && nameCell.master.row !== row) continue;
+    const name = cellText(nameCell.value).trim();
+    if (!name) continue;
+    const readNumber = (key) => {
+      const text = formattedCellText(sheet, row, columns[key]).trim();
+      if (key === "lateMarks" && text === "-") return 0;
+      if (!text) return null;
+      const value = Number(text.replaceAll(",", ""));
+      return Number.isFinite(value) && value >= 0 ? value : null;
+    };
+    employees.push({
+      name,
+      late: readNumber("lateMarks"),
+      working: readNumber("totalWorkingDays"),
+      afterLate: readNumber("afterLateMark"),
+      paidLeaves: readNumber("paidLeaves"),
+      leave: readNumber("leaveBalance"),
+    });
+  }
+  if (!employees.length) throw new Error("No employees were found in the simplified report.");
+  return employees;
 }
 
 export function consolidateSimplifiedReportHeader(sheet) {

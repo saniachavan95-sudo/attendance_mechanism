@@ -4,6 +4,7 @@ import {
   calculateAfterLateWorkingDays,
   countScheduleLateMarks,
   getLateMarkBaseline,
+  readDailyLateMarkOverrides,
   getEmployeeWorkSchedule,
   halfDaysFromLateMarks,
   normalizeLateMarkCount,
@@ -204,7 +205,9 @@ export function recalculateWorkingDayTotals(workbook) {
     );
     setLateMarkBaseline(workbook, personId, lateMarkBaseline);
     const schedule = getEmployeeWorkSchedule(workbook, personId);
-    const lateMarks = lateMarkBaseline + countScheduleLateMarks(checkIns, checkOuts, schedule.fixedCheckIn);
+    const lateMarks = lateMarkBaseline + countScheduleLateMarks(
+      checkIns, checkOuts, schedule.fixedCheckIn, readDailyLateMarkOverrides(workbook, personId),
+    );
     lateMarksCell.value = lateMarks;
     const lateMarkHalfDays = halfDaysFromLateMarks(lateMarks);
     sheet.getCell(statusRow, SUMMARY_COLUMNS.halfDays).value = lateMarkHalfDays;

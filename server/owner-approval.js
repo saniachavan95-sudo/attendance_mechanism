@@ -131,6 +131,17 @@ function sameTarget(a, b) {
       !(a.field === "updatedAt" && b.field === "updatedAt"));
 }
 
+function isProfileTimestamp(patch) {
+  return patch.filename === "employee-mapping.json" && patch.field === "updatedAt";
+}
+
+function removeTimestampOnlyPatches(patches) {
+  const editedProfiles = new Set(patches
+    .filter((patch) => patch.filename === "employee-mapping.json" && !isProfileTimestamp(patch))
+    .map((patch) => patch.key));
+  return patches.filter((patch) => !isProfileTimestamp(patch) || editedProfiles.has(patch.key));
+}
+
 export function createApprovalReview(directory) {
   const queueFile = path.join(directory, "owner-review.json");
   const transactionFile = path.join(directory, "owner-review-transaction.json");
@@ -140,7 +151,9 @@ export function createApprovalReview(directory) {
     requests = result.catch(() => {});
     return result;
   }
-  const pending = async () => JSON.parse((await read(queueFile)) ?? "[]");
+  const pending = async () => JSON.parse((await read(queueFile)) ?? "[]")
+    .map((change) => ({ ...change, patches: removeTimestampOnlyPatches(change.patches) }))
+    .filter(({ patches }) => patches.length > 0);
   const filepath = (root, filename) => path.join(root, filename);
 
   async function recovery() {
@@ -225,7 +238,7 @@ export function createApprovalReview(directory) {
         before: left ? present(left.toString("base64")) : blank,
         after: right ? present(right.toString("base64")) : blank });
     }
-    return patches;
+    return removeTimestampOnlyPatches(patches);
   }
 
   async function conflictsFor(change) {
@@ -312,14 +325,14 @@ export function createApprovalReview(directory) {
     })));
   }
 
-  function stage(operation) {
+  function stage(operation, { includeBooks = false } = {}) {
     return lock(async () => {
       await recovery();
       const { workspace, queue } = await materialize();
       try {
-        const before = await capture(workspace);
+        const before = await capture(workspace, includeBooks);
         const result = await reviewWorkspace.run(workspace, operation);
-        const patches = await captureChanges(workspace, before);
+        const patches = await captureChanges(workspace, before, includeBooks);
         if (patches.length) await write(queueFile, json([...queue, { id: randomUUID(), at: new Date().toISOString(), patches }]));
         return result;
       } finally {

@@ -24,8 +24,9 @@ export function countLateMarkAttendance(checkIns, fixedCheckIns) {
   }, 0);
 }
 
-export function countScheduleLateMarks(checkIns, checkOuts, fixedCheckIn = "10:00") {
+export function countScheduleLateMarks(checkIns, checkOuts, fixedCheckIn = "10:00", overrides = new Map()) {
   return checkIns.reduce((count, checkIn, index) => {
+    if (overrides.has(index)) return count + overrides.get(index);
     const arrivalSeconds = parseWorkTimestampSeconds(checkIn);
     if (arrivalSeconds === null) return count;
 
@@ -118,6 +119,36 @@ export function getEmployeeWorkSchedule(workbook, personId, fallbackCheckIn = "1
     }
   }
   return { fixedCheckIn: normalizeCheckInTime(fallbackCheckIn), weekOffDays: [] };
+}
+
+export function readDailyLateMarkOverrides(workbook, personId) {
+  const sheet = workbook.getWorksheet("_DaymarkLateMarkOverrides");
+  const overrides = new Map();
+  if (!sheet) return overrides;
+  for (let row = 2; row <= sheet.rowCount; row += 1) {
+    if (String(sheet.getCell(row, 1).value ?? "").trim() !== personId) continue;
+    const index = sheet.getCell(row, 2).value;
+    const marks = sheet.getCell(row, 3).value;
+    if (Number.isInteger(index) && index >= 0 && index < 31 && Number.isInteger(marks) && marks >= 0) {
+      overrides.set(index, marks);
+    }
+  }
+  return overrides;
+}
+
+export function setDailyLateMarkOverride(workbook, personId, index, marks) {
+  let sheet = workbook.getWorksheet("_DaymarkLateMarkOverrides");
+  if (!sheet) {
+    sheet = workbook.addWorksheet("_DaymarkLateMarkOverrides", { state: "veryHidden" });
+    sheet.addRow(["Person ID", "Attendance column index", "Late marks"]);
+  }
+  for (let row = 2; row <= sheet.rowCount; row += 1) {
+    if (String(sheet.getCell(row, 1).value ?? "").trim() === personId && sheet.getCell(row, 2).value === index) {
+      sheet.getCell(row, 3).value = marks;
+      return;
+    }
+  }
+  sheet.addRow([personId, index, marks]);
 }
 
 export function halfDaysFromLateMarks(count) {
