@@ -1,9 +1,11 @@
 import { dailyMeetSeconds, meetSessionInterval } from "./meet-duration.js";
 
 const hour = 3_600_000;
-const minute = 60_000;
 const dayMs = 24 * hour;
 const clock = new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" });
+const exactClock = new Intl.DateTimeFormat("en-IN", {
+  hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true, timeZone: "Asia/Kolkata",
+});
 const dateLabel = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "Asia/Kolkata" });
 const dayStart = (date) => Date.parse(date + "T00:00:00+05:30");
 
@@ -31,8 +33,10 @@ function knownSessions(row, liveThrough) {
   });
 }
 
-export function initializeMeetVisuals() {
+export function initializeMeetVisuals(loadReplayDate, currentDate) {
   const id = (name) => document.getElementById(name);
+  const setupTab = id("meet-visual-setup-tab");
+  const setup = id("meet-visual-setup");
   const liveTab = id("meet-visual-live-tab");
   const replayTab = id("meet-visual-replay-tab");
   const live = id("meet-visual-live");
@@ -44,6 +48,8 @@ export function initializeMeetVisuals() {
   const all = id("meet-timeline-all");
   const detail = id("meet-session-detail");
   const slider = id("meet-replay-time");
+  const manualTime = id("meet-replay-manual-time");
+  const manualTimeError = id("meet-replay-time-error");
   const replayBody = id("meet-replay-body");
   const replayEmpty = id("meet-replay-empty");
   const timeOutput = id("meet-replay-clock");
@@ -58,9 +64,12 @@ export function initializeMeetVisuals() {
   let replayRows = [];
   let replayEvents = [];
 
+  const tabs = [["setup", setupTab, setup], ["live", liveTab, live], ["replay", replayTab, replay]];
+
   function selectTab(tab, focus = false) {
+    if (tab === "setup" && setupTab.hidden) return;
     activeTab = tab;
-    for (const [key, button, panel] of [["live", liveTab, live], ["replay", replayTab, replay]]) {
+    for (const [key, button, panel] of tabs) {
       const selected = key === tab;
       button.setAttribute("aria-selected", String(selected));
       button.tabIndex = selected ? 0 : -1;
@@ -68,7 +77,7 @@ export function initializeMeetVisuals() {
       if (selected && focus) button.focus();
     }
     if (tab === "live") renderLive();
-    else prepareReplay();
+    else if (tab === "replay") prepareReplay();
   }
 
   function fillDates(select, dates, preferred) {
@@ -215,23 +224,29 @@ export function initializeMeetVisuals() {
     })).sort((a, b) => a.time - b.time);
     replayBody.hidden = replayEvents.length === 0;
     replayEmpty.hidden = !replayBody.hidden;
-    if (!replayEvents.length) return;
-    const low = start + Math.floor((replayEvents[0].time - start) / minute) * minute;
-    const high = Math.min(end, Math.max(low + minute,
-      start + Math.ceil((replayEvents.at(-1).time - start) / minute) * minute));
+    if (!replayEvents.length) {
+      replayEmpty.textContent = date ? "No Meet sessions to replay in the current preview for this date."
+        : "Choose a past date to load its Meet replay.";
+      return;
+    }
+    const firstEventTime = Math.floor(replayEvents[0].time / 1000) * 1000;
+    const high = end - 1000;
     const previous = Number(slider.value);
     const sameDate = slider.dataset.date === date;
-    slider.min = String(low);
+    slider.min = String(start);
     slider.max = String(high);
-    slider.step = String(minute);
-    slider.value = String(sameDate && previous >= low && previous <= high ? previous : low);
+    slider.step = "1000";
+    slider.value = String(sameDate && previous >= start && previous <= high ? previous : firstEventTime);
     slider.dataset.date = date;
     renderReplay();
   }
 
   function renderReplay() {
     const time = Number(slider.value);
-    const label = clock.format(time);
+    const label = (time % 60_000 ? exactClock : clock).format(time);
+    manualTime.value = label.toUpperCase();
+    manualTime.removeAttribute("aria-invalid");
+    manualTimeError.textContent = "";
     timeOutput.textContent = label + " IST";
     slider.setAttribute("aria-valuetext", timeOutput.textContent);
     const present = [];
@@ -251,20 +266,65 @@ export function initializeMeetVisuals() {
     if (!events.childElementCount) events.append(text("li", "No events yet at this time."));
   }
 
-  liveTab.addEventListener("click", () => selectTab("live"));
-  replayTab.addEventListener("click", () => selectTab("replay"));
-  for (const tab of [liveTab, replayTab]) tab.addEventListener("keydown", (event) => {
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    selectTab(event.key === "Home" ? "live" : event.key === "End" ? "replay" : activeTab === "live" ? "replay" : "live", true);
-  });
+  for (const [key, button] of tabs) {
+    button.addEventListener("click", () => selectTab(key));
+    button.addEventListener("keydown", (event) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const visible = tabs.filter(([, tab]) => !tab.hidden);
+      const index = visible.findIndex(([name]) => name === activeTab);
+      const target = event.key === "Home" ? 0 : event.key === "End" ? visible.length - 1 :
+        (index + visible.length + (event.key === "ArrowLeft" ? -1 : 1)) % visible.length;
+      selectTab(visible[target][0], true);
+    });
+  }
   liveDate.addEventListener("change", () => {
     selectedEmployee = null;
     selectedSession = null;
     renderLive();
   });
-  replayDate.addEventListener("change", prepareReplay);
+  function updateReplayDateLimit() {
+    const yesterday = new Date(dayStart(currentDate()) - 1 + 19800000);
+    replayDate.max = yesterday.toISOString().slice(0, 10);
+  }
+
+  updateReplayDateLimit();
+  replayDate.addEventListener("focus", updateReplayDateLimit);
+  replayDate.addEventListener("change", () => {
+    if (!replayDate.value) {
+      prepareReplay();
+      return;
+    }
+    if (!replayDate.checkValidity()) {
+      replayBody.hidden = true;
+      replayEmpty.hidden = false;
+      replayEmpty.textContent = "Choose a date before today.";
+      return;
+    }
+    loadReplayDate(replayDate.value);
+  });
   slider.addEventListener("input", renderReplay);
+  function applyManualTime() {
+    if (!slider.dataset.date) return;
+    const match = /^(0?[1-9]|1[0-2]):([0-5][0-9])(?::([0-5][0-9]))?\s*([ap]m)$/i.exec(manualTime.value.trim());
+    if (!match) {
+      manualTime.setAttribute("aria-invalid", "true");
+      manualTimeError.textContent = "Enter a time with AM or PM, such as 3:36 PM.";
+      return;
+    }
+    const [, hour, minute, second = "0", period] = match;
+    const hours = Number(hour) % 12 + (period.toUpperCase() === "PM" ? 12 : 0);
+    const seconds = hours * 3600 + Number(minute) * 60 + Number(second);
+    slider.value = String(dayStart(slider.dataset.date) + seconds * 1000);
+    renderReplay();
+  }
+
+  manualTime.addEventListener("change", applyManualTime);
+  manualTime.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    applyManualTime();
+  });
   all.addEventListener("click", () => {
     selectedEmployee = null;
     selectedSession = null;
@@ -279,17 +339,17 @@ export function initializeMeetVisuals() {
       const dates = [...new Set(rows.map((row) => row.attendanceDate))].sort();
       const liveDates = includesToday && !dates.includes(today) ? [...dates, today].sort() : dates;
       fillDates(liveDate, liveDates, today);
-      fillDates(replayDate, dates.filter((date) => date < today));
+      if (!replayDate.value) replayDate.value = dates.filter((date) => date < today).at(-1) ?? "";
       if (activeTab === "live") renderLive();
-      else prepareReplay();
+      else if (activeTab === "replay") prepareReplay();
     },
     clear() {
       results = [];
       selectedEmployee = selectedSession = null;
-      for (const select of [liveDate, replayDate]) {
-        select.replaceChildren();
-        select.disabled = true;
-      }
+      liveDate.replaceChildren();
+      liveDate.disabled = true;
+      replayEmpty.textContent = replayDate.value ? "Waiting for the Meet preview for this date."
+        : "Choose a past date to load its Meet replay.";
       delete slider.dataset.date;
       replayBody.hidden = true;
       replayEmpty.hidden = false;

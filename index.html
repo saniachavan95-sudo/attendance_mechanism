@@ -352,9 +352,14 @@
 
               <section id="wfh-meet-import" class="panel wfh-form-panel" aria-labelledby="wfh-meet-title" tabindex="-1" hidden>
                 <h3 id="wfh-meet-title">Import Google Meet attendance</h3>
-                <p class="wfh-help">For dates including today, the preview refreshes every minute while open.</p>
-                <details id="wfh-meet-setup" class="wfh-testing" open>
-                  <summary>Google Meet setup</summary>
+                <div class="meet-visual-tabs" role="tablist" aria-label="Google Meet preview views">
+                  <button id="meet-visual-setup-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-setup" aria-selected="false" tabindex="-1" hidden>Google Meet setup</button>
+                  <button id="meet-visual-live-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-live" aria-selected="true">Attendance</button>
+                  <button id="meet-visual-replay-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-replay" aria-selected="false" tabindex="-1">Day replay</button>
+                </div>
+                <section id="meet-visual-setup" class="meet-visual-panel" role="tabpanel" aria-labelledby="meet-visual-setup-tab" hidden>
+                <div id="wfh-meet-setup">
+                  <h3>Google Meet setup</h3>
                   <form id="wfh-meet-setup-form" class="wfh-form">
                     <label>Recurring Meet link or code <input id="wfh-meet-link" type="text" maxlength="512" required /></label>
                     <label id="wfh-meet-client-upload">Google Desktop client JSON <input id="wfh-meet-client-file" type="file" accept=".json,application/json" /></label>
@@ -365,26 +370,17 @@
                   </form>
                   <p id="wfh-meet-setup-status" class="wfh-help" role="status"></p>
                   <div id="wfh-meet-account-actions"></div>
-                </details>
+                </div>
                 <p id="wfh-meet-saved-code" class="wfh-help"></p>
                 <div id="wfh-meet-connect-actions">
                   <button id="wfh-meet-connect" class="secondary-button" type="button" disabled>Connect Google Meet</button>
                 </div>
                 <p id="wfh-meet-connect-status" class="wfh-help" role="status"></p>
                 <a id="wfh-meet-sign-in" class="secondary-button" target="_blank" rel="noopener noreferrer" hidden>Continue to Google sign-in</a>
-                <form id="wfh-meet-preview-form" class="wfh-form">
-                  <label>From date <input id="wfh-meet-from" type="date" required /></label>
-                  <label>To date <input id="wfh-meet-to" type="date" required /></label>
-                  <div class="wfh-form-actions">
-                    <button class="primary-button" type="submit">Refresh Google Meet</button>
-                  </div>
-                </form>
+                </section>
                 <p id="wfh-meet-status" class="wfh-help" role="status"></p>
-                <div class="meet-visual-tabs" role="tablist" aria-label="Google Meet preview views">
-                  <button id="meet-visual-live-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-live" aria-selected="true">Attendance</button>
-                  <button id="meet-visual-replay-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-replay" aria-selected="false" tabindex="-1">Day replay</button>
-                </div>
                 <div id="meet-visual-live" role="tabpanel" aria-labelledby="meet-visual-live-tab">
+                <p class="wfh-help">For dates including today, the preview refreshes every minute while open.</p>
                   <section class="meet-visual-panel" aria-labelledby="meet-visual-people-title">
                     <div class="meet-visual-heading">
                       <h3 id="meet-visual-people-title">Who’s in Meet</h3>
@@ -400,6 +396,13 @@
                     <div id="meet-session-timeline" class="meet-session-timeline"></div>
                     <p id="meet-session-detail" class="meet-session-detail" role="status" hidden></p>
                   </section>
+                <form id="wfh-meet-preview-form" class="wfh-form">
+                  <label>From date <input id="wfh-meet-from" type="date" required /></label>
+                  <label>To date <input id="wfh-meet-to" type="date" required /></label>
+                  <div class="wfh-form-actions">
+                    <button class="primary-button" type="submit">Refresh Google Meet</button>
+                  </div>
+                </form>
                 <div id="wfh-meet-filter" class="wfh-filter-panel" hidden>
                   <label>Show employee
                     <select id="wfh-meet-employee"><option value="">All employees</option></select>
@@ -421,10 +424,15 @@
                 <section id="meet-visual-replay" class="meet-visual-panel" role="tabpanel" aria-labelledby="meet-visual-replay-tab" hidden>
                   <div class="meet-visual-heading">
                     <h3>Day replay</h3>
-                    <label>Past date <select id="meet-replay-date" disabled></select></label>
+                    <label>Past date <input id="meet-replay-date" type="date"></label>
                   </div>
-                  <p id="meet-replay-empty" class="wfh-help">Choose a past date in the Meet date range and refresh to see its replay.</p>
+                  <p id="meet-replay-empty" class="wfh-help">Choose a past date to load its Meet replay.</p>
                   <div id="meet-replay-body" hidden>
+                    <label class="meet-replay-manual" for="meet-replay-manual-time">
+                      Set time (IST)
+                      <input id="meet-replay-manual-time" type="text" placeholder="3:36 PM" size="13" maxlength="14" autocomplete="off" aria-describedby="meet-replay-time-error">
+                      <span id="meet-replay-time-error" role="status"></span>
+                    </label>
                     <label class="meet-replay-slider" for="meet-replay-time">
                       Replay time <output id="meet-replay-clock" for="meet-replay-time"></output>
                       <input id="meet-replay-time" type="range">

@@ -1293,3 +1293,21 @@
 .meet-replay-columns ul, .meet-replay-columns ol { max-height: 190px; overflow: auto; margin: 8px 0 0; padding-inline-start: 20px; font-size: 12px; }
 .meet-replay-columns li { margin-bottom: 5px; }
 
+.meet-replay-manual {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.meet-replay-manual input {
+  padding: 6px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+}

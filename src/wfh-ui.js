@@ -453,7 +453,6 @@ function renderMeetSetup({ meetingCode, hasClient, connected, staysLinked }) {
   byId("wfh-meet-replace-client").hidden = !hasClient;
   showMeetClientUpload(!hasClient);
   byId("wfh-meet-connect").disabled = !hasClient;
-  byId("wfh-meet-setup").open = !hasClient;
   byId("wfh-meet-saved-code").textContent = hasClient
     ? "Saved meeting: " + meetingCode + " · Desktop client saved"
     : "Save the meeting link and Desktop client file once to connect.";
@@ -637,7 +636,12 @@ function initializeHandlers() {
   const saveButton = byId("wfh-meet-save");
   const saveStatus = byId("wfh-meet-save-status");
   const previewStatus = byId("wfh-meet-status");
-  const meetVisuals = initializeMeetVisuals();
+  const meetVisuals = initializeMeetVisuals((date) => {
+    if (savingMeet) return;
+    meetFrom.value = meetTo.value = date;
+    resetMeetReview();
+    void refreshMeet(true);
+  }, todayInIndia);
   let reviewVersion = 0;
   let meetPreviewId = null;
   let savingMeet = false;
@@ -893,7 +897,9 @@ export async function initializeWfhInterface(token) {
   const canManage = byId("hr-view").dataset.manage !== "false";
   byId("hr-roster-login-field").hidden = !canManage;
   byId("hr-roster-form-title").hidden = !canManage;
-  byId("wfh-meet-setup").hidden = !canManage;
+  const setupTab = byId("meet-visual-setup-tab");
+  setupTab.hidden = !canManage;
+  if (setupTab.getAttribute("aria-selected") === "true") byId("meet-visual-live-tab").click();
   byId("wfh-meet-connect-actions").hidden = !canManage;
   csrfToken = token;
   if (!initialized) {
