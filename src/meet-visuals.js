@@ -1,73 +1,46 @@
-import { dailyMeetSeconds, meetSessionInterval } from "./meet-duration.js";
+import { dailyMeetSeconds } from "./meet-duration.js";
 
-const hour = 3_600_000;
-const dayMs = 24 * hour;
+const dayMs = 86_400_000;
 const clock = new Intl.DateTimeFormat("en-IN", { hour: "numeric", minute: "2-digit", hour12: true, timeZone: "Asia/Kolkata" });
-const exactClock = new Intl.DateTimeFormat("en-IN", {
-  hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true, timeZone: "Asia/Kolkata",
-});
-const dateLabel = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "Asia/Kolkata" });
 const dayStart = (date) => Date.parse(date + "T00:00:00+05:30");
 
-function text(tag, value, className) {
-  const element = document.createElement(tag);
-  element.textContent = value;
-  if (className) element.className = className;
-  return element;
-}
+const shortDate = new Intl.DateTimeFormat("en-IN", {
+  day: "numeric", month: "short", timeZone: "Asia/Kolkata",
+});
 
-function duration(seconds) {
-  if (seconds === null) return "Duration pending";
-  return Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m";
+function formatDuration(seconds) {
+  return Math.floor(seconds / 3600) + "h " + Math.floor(seconds % 3600 / 60) + "m " + seconds % 60 + "s";
 }
 
 function name(row) {
   return row.personId ? row.employeeName + " (" + row.personId + ")" : (row.meetDisplayName || "Unmapped participant");
 }
 
-function knownSessions(row, liveThrough) {
-  return (row.sessions ?? []).flatMap((session, index) => {
-    const interval = meetSessionInterval(session, liveThrough);
-    if (!interval) return [];
-    return [{ ...interval, open: !session.checkOutAt, index }];
-  });
-}
-
-export function initializeMeetVisuals(loadReplayDate, currentDate) {
+export function initializeMeetVisuals(loadReplayDate, currentDate, loadArchive) {
   const id = (name) => document.getElementById(name);
-  const setupTab = id("meet-visual-setup-tab");
-  const setup = id("meet-visual-setup");
-  const liveTab = id("meet-visual-live-tab");
   const replayTab = id("meet-visual-replay-tab");
-  const live = id("meet-visual-live");
   const replay = id("meet-visual-replay");
-  const liveDate = id("meet-visual-date");
   const replayDate = id("meet-replay-date");
-  const groups = id("meet-visual-groups");
-  const timeline = id("meet-session-timeline");
-  const all = id("meet-timeline-all");
-  const detail = id("meet-session-detail");
-  const slider = id("meet-replay-time");
-  const manualTime = id("meet-replay-manual-time");
-  const manualTimeError = id("meet-replay-time-error");
   const replayBody = id("meet-replay-body");
   const replayEmpty = id("meet-replay-empty");
-  const timeOutput = id("meet-replay-clock");
-  const atTime = id("meet-replay-people");
-  const events = id("meet-replay-events");
+  const employeeTemplate = id("meet-replay-employee-template");
+  const archiveMonth = id("meet-archive-month");
+  const archiveStatus = id("meet-archive-status");
+  const archiveTable = id("meet-archive-table");
+  const archiveRows = id("meet-archive-rows");
+  let archiveVersion = 0;
+  let replayVersion = 0;
+  let archivedReplay = null;
   let results = [];
-  let today;
-  let capturedAt;
-  let activeTab = "live";
-  let selectedEmployee = null;
-  let selectedSession = null;
-  let replayRows = [];
-  let replayEvents = [];
+  let activeTab = "records";
 
-  const tabs = [["setup", setupTab, setup], ["live", liveTab, live], ["replay", replayTab, replay]];
+  const tabs = [
+    ["records", id("meet-visual-records-tab"), id("meet-visual-records")],
+    ["archive", id("meet-visual-archive-tab"), id("meet-visual-archive")],
+    ["replay", replayTab, replay],
+  ];
 
   function selectTab(tab, focus = false) {
-    if (tab === "setup" && setupTab.hidden) return;
     activeTab = tab;
     for (const [key, button, panel] of tabs) {
       const selected = key === tab;
@@ -76,194 +49,86 @@ export function initializeMeetVisuals(loadReplayDate, currentDate) {
       panel.hidden = !selected;
       if (selected && focus) button.focus();
     }
-    if (tab === "live") renderLive();
-    else if (tab === "replay") prepareReplay();
+    if (tab === "replay") prepareReplay();
+    if (tab === "archive") void renderArchive();
   }
 
-  function fillDates(select, dates, preferred) {
-    const previous = select.value;
-    select.replaceChildren(...dates.map((date) => new Option(dateLabel.format(dayStart(date)), date)));
-    select.value = dates.includes(previous) ? previous : dates.includes(preferred) ? preferred : dates.at(-1) ?? "";
-    select.disabled = dates.length === 0;
-  }
-
-  function renderLive() {
-    const date = liveDate.value;
-    const rows = results.filter((row) => row.attendanceDate === date);
-    if (!rows.includes(selectedEmployee)) {
-      const previous = selectedEmployee ? name(selectedEmployee) : null;
-      selectedEmployee = rows.find((row) => name(row) === previous) ?? null;
-    }
-    groups.replaceChildren();
-    if (!rows.length) {
-      groups.append(text("p", "No Meet sessions in this preview for the selected day.", "wfh-help"));
-      renderTimeline(rows, date);
-      return;
-    }
-
-    const statusGroups = new Map([
-      ["In Meet", []], ["Left", []], ["Leave not reported", []],
-    ]);
-    for (const row of rows) {
-      const status = row.checkOutAt ? "Left" : date === today ? "In Meet" : "Leave not reported";
-      statusGroups.get(status).push(row);
-    }
-    for (const [status, employees] of statusGroups) {
-      if (!employees.length) continue;
-      const group = document.createElement("section");
-      const style = status === "In Meet" ? " is-live" : status === "Left" ? " has-left" : "";
-      group.append(text("h4", status + " (" + employees.length + ")", "meet-visual-group-label" + style));
-      const cards = document.createElement("div");
-      cards.className = "meet-visual-cards";
-      for (const row of employees) {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "secondary-button meet-person-card";
-        button.setAttribute("aria-pressed", String(selectedEmployee === row));
-        const seconds = dailyMeetSeconds(row.sessions ?? [], date, date === today ? capturedAt : undefined);
-        button.append(text("strong", name(row)), text("span", duration(seconds) + " · " +
-          row.sessionCount + (row.sessionCount === 1 ? " session" : " sessions")));
-        button.addEventListener("click", () => {
-          selectedEmployee = selectedEmployee === row ? null : row;
-          selectedSession = null;
-          for (const card of groups.querySelectorAll(".meet-person-card")) {
-            card.setAttribute("aria-pressed", String(card === button && selectedEmployee !== null));
-          }
-          renderTimeline(rows, date);
-        });
-        cards.append(button);
+  async function renderArchive() {
+    if (!archiveMonth.value) archiveMonth.value = currentDate().slice(0, 7);
+    const version = ++archiveVersion;
+    archiveTable.hidden = true;
+    archiveRows.replaceChildren();
+    archiveStatus.textContent = "Loading saved Meet records…";
+    try {
+      const archive = await loadArchive(archiveMonth.value);
+      if (version !== archiveVersion) return;
+      for (const entry of archive.rows.toSorted((a, b) =>
+        b.attendanceDate.localeCompare(a.attendanceDate) || name(a).localeCompare(name(b)))) {
+        const row = archiveRows.insertRow();
+        const total = dailyMeetSeconds(entry.sessions, entry.attendanceDate);
+        row.insertCell().textContent = shortDate.format(dayStart(entry.attendanceDate));
+        row.insertCell().textContent = name(entry);
+        row.insertCell().textContent = String(entry.sessions.length);
+        row.insertCell().textContent = total === null ? "—" : formatDuration(total);
       }
-      group.append(cards);
-      groups.append(group);
-    }
-    renderTimeline(rows, date);
-  }
-
-  function renderTimeline(rows, date) {
-    all.hidden = !selectedEmployee;
-    timeline.replaceChildren();
-    detail.hidden = true;
-    const shown = selectedEmployee ? [selectedEmployee] : rows;
-    const startOfDay = dayStart(date);
-    const endOfDay = startOfDay + dayMs;
-    const now = date === today ? capturedAt : undefined;
-    const series = shown.map((row) => ({ row, sessions: knownSessions(row, now) }));
-    const sessions = series.flatMap((item) => item.sessions);
-    if (!sessions.length) {
-      timeline.append(text("p", "No sessions with a usable join and end time to plot.", "wfh-help"));
-      return;
-    }
-    const start = Math.max(startOfDay, startOfDay + Math.floor((Math.min(...sessions.map((session) => session.start)) - startOfDay) / hour) * hour);
-    const last = Math.max(now ?? 0, ...sessions.map((session) => session.end));
-    const end = Math.min(endOfDay, Math.max(start + hour, startOfDay + Math.ceil((last - startOfDay) / hour) * hour));
-    const span = end - start;
-    const axis = document.createElement("div");
-    axis.className = "meet-timeline-row";
-    const labels = document.createElement("div");
-    labels.className = "meet-timeline-axis";
-    for (let step = 0; step <= 4; step += 1) labels.append(text("span", clock.format(start + span * step / 4)));
-    axis.append(text("span", "IST"), labels);
-    timeline.append(axis);
-
-    for (const { row, sessions: intervals } of series) {
-      const line = document.createElement("div");
-      line.className = "meet-timeline-row";
-      const track = document.createElement("div");
-      track.className = "meet-timeline-track";
-      if (now !== undefined && now >= start && now <= end) {
-        const marker = text("span", "", "meet-timeline-now");
-        marker.style.left = ((now - start) / span * 100) + "%";
-        marker.title = "Last updated at " + clock.format(now);
-        track.append(marker);
-      }
-      for (const interval of intervals) {
-        const left = Math.max(interval.start, start);
-        const right = Math.min(interval.end, end);
-        if (right < left) continue;
-        const block = document.createElement("button");
-        block.type = "button";
-        block.className = "meet-timeline-block" + (interval.open ? " is-live" : "");
-        block.style.left = ((left - start) / span * 100) + "%";
-        block.style.width = ((right - left) / span * 100) + "%";
-        block.title = name(row) + " · " + clock.format(interval.start) + "–" +
-          (interval.open ? "In Meet" : clock.format(interval.end));
-        block.setAttribute("aria-label", block.title);
-        const key = JSON.stringify([row.personId, row.meetDisplayName, date, interval.start, interval.index]);
-        const showDetail = () => {
-          detail.textContent = name(row) + " · Joined " + clock.format(interval.start) + " · " +
-            (interval.open ? "Still in Meet" : "Left " + clock.format(interval.end)) + " · " +
-            duration(Math.floor((interval.end - interval.start) / 1000));
-          detail.hidden = false;
-        };
-        block.addEventListener("click", () => {
-          selectedSession = key;
-          showDetail();
-        });
-        if (selectedSession === key) showDetail();
-        track.append(block);
-      }
-      if (!intervals.length) track.append(text("span", "End time unavailable", "meet-timeline-unavailable"));
-      line.append(text("span", name(row)), track);
-      timeline.append(line);
+      archiveTable.hidden = archive.rows.length === 0;
+      archiveStatus.textContent = (archive.rows.length
+        ? archive.rows.length + " saved employee-day records. " : "No saved Meet records for this month. ") + archive.message;
+    } catch (error) {
+      if (version === archiveVersion) archiveStatus.textContent = error.message;
     }
   }
+
+  archiveMonth.addEventListener("change", renderArchive);
 
   function prepareReplay() {
     const date = replayDate.value;
     const start = dayStart(date);
     const end = start + dayMs;
-    replayRows = results.filter((row) => row.attendanceDate === date);
-    replayEvents = replayRows.flatMap((row) => (row.sessions ?? []).flatMap((session) => {
-      const join = Date.parse(session.checkInAt);
-      const leave = Date.parse(session.checkOutAt);
-      return [
-        ...(join >= start && join < end ? [{ time: join, row, label: "joined" }] : []),
-        ...(Number.isFinite(leave) && leave >= join && leave >= start && leave < end
-          ? [{ time: leave, row, label: "left" }] : []),
-      ];
-    })).sort((a, b) => a.time - b.time);
-    replayBody.hidden = replayEvents.length === 0;
+    const employees = new Map();
+    const source = archivedReplay?.date === date ? archivedReplay.rows : results;
+    for (const entry of source) {
+      if (entry.attendanceDate !== date) continue;
+      const key = entry.personId ? "employee:" + entry.personId : entry.googleUser || entry;
+      const sessions = (entry.sessions ?? []).filter((session) => {
+        const joined = Date.parse(session.checkInAt);
+        return joined >= start && joined < end;
+      });
+      if (!sessions.length) continue;
+      if (!employees.has(key)) employees.set(key, { label: name(entry), sessions: [] });
+      employees.get(key).sessions.push(...sessions);
+    }
+
+    replayBody.replaceChildren();
+    replayBody.hidden = employees.size === 0;
     replayEmpty.hidden = !replayBody.hidden;
-    if (!replayEvents.length) {
-      replayEmpty.textContent = date ? "No Meet sessions to replay in the current preview for this date."
-        : "Choose a past date to load its Meet replay.";
+    if (!employees.size) {
+      replayEmpty.textContent = date ? "No Meet sessions found for this date."
+        : "Choose a past date to load its Meet sessions.";
       return;
     }
-    const firstEventTime = Math.floor(replayEvents[0].time / 1000) * 1000;
-    const high = end - 1000;
-    const previous = Number(slider.value);
-    const sameDate = slider.dataset.date === date;
-    slider.min = String(start);
-    slider.max = String(high);
-    slider.step = "1000";
-    slider.value = String(sameDate && previous >= start && previous <= high ? previous : firstEventTime);
-    slider.dataset.date = date;
-    renderReplay();
-  }
+    for (const employee of [...employees.values()].sort((a, b) => a.label.localeCompare(b.label))) {
+      const details = employeeTemplate.content.firstElementChild.cloneNode(true);
+      details.querySelector("[data-employee-name]").textContent = employee.label;
+      details.querySelector("table").setAttribute("aria-label", "Meet sessions for " + employee.label);
+      const body = details.querySelector("tbody");
+      const total = dailyMeetSeconds(employee.sessions, date);
+      details.querySelector("[data-meet-total]").textContent = total === null ? "Total pending" : formatDuration(total);
+      replayBody.append(details);
 
-  function renderReplay() {
-    const time = Number(slider.value);
-    const label = (time % 60_000 ? exactClock : clock).format(time);
-    manualTime.value = label.toUpperCase();
-    manualTime.removeAttribute("aria-invalid");
-    manualTimeError.textContent = "";
-    timeOutput.textContent = label + " IST";
-    slider.setAttribute("aria-valuetext", timeOutput.textContent);
-    const present = [];
-    const uncertain = [];
-    for (const row of replayRows) {
-      if (knownSessions(row).some((session) => session.start <= time && time < session.end)) present.push(row);
-      else if (row.sessions?.some((session) => !session.checkOutAt && Date.parse(session.checkInAt) <= time)) uncertain.push(row);
+      const sessions = employee.sessions.toSorted((a, b) => Date.parse(a.checkInAt) - Date.parse(b.checkInAt));
+      for (const [index, session] of sessions.entries()) {
+        const joined = Date.parse(session.checkInAt);
+        const left = Date.parse(session.checkOutAt);
+        const hasLeave = Number.isFinite(left) && left >= joined;
+        const row = body.insertRow();
+        row.insertCell().textContent = "Session " + (index + 1);
+        row.insertCell().textContent = clock.format(joined);
+        row.insertCell().textContent = !hasLeave ? "Leave not reported" :
+          clock.format(left) + (left >= end ? " (" + shortDate.format(left) + ")" : "");
+        row.insertCell().textContent = hasLeave ? formatDuration(Math.floor((Math.min(left, end) - joined) / 1000)) : "—";
+      }
     }
-    atTime.replaceChildren(text("h4", "In Meet at " + label));
-    const list = document.createElement("ul");
-    for (const row of present) list.append(text("li", name(row)));
-    if (present.length) atTime.append(list);
-    else atTime.append(text("p", "No confirmed participants.", "wfh-help"));
-    if (uncertain.length) atTime.append(text("p", "Leave not reported: " + uncertain.map(name).join(", ") + ".", "wfh-help"));
-    events.replaceChildren(...replayEvents.filter((event) => event.time <= time).map((event) =>
-      text("li", clock.format(event.time) + " · " + name(event.row) + " " + event.label)));
-    if (!events.childElementCount) events.append(text("li", "No events yet at this time."));
   }
 
   for (const [key, button] of tabs) {
@@ -278,11 +143,6 @@ export function initializeMeetVisuals(loadReplayDate, currentDate) {
       selectTab(visible[target][0], true);
     });
   }
-  liveDate.addEventListener("change", () => {
-    selectedEmployee = null;
-    selectedSession = null;
-    renderLive();
-  });
   function updateReplayDateLimit() {
     const yesterday = new Date(dayStart(currentDate()) - 1 + 19800000);
     replayDate.max = yesterday.toISOString().slice(0, 10);
@@ -290,7 +150,9 @@ export function initializeMeetVisuals(loadReplayDate, currentDate) {
 
   updateReplayDateLimit();
   replayDate.addEventListener("focus", updateReplayDateLimit);
-  replayDate.addEventListener("change", () => {
+  replayDate.addEventListener("change", async () => {
+    const version = ++replayVersion;
+    archivedReplay = null;
     if (!replayDate.value) {
       prepareReplay();
       return;
@@ -301,61 +163,44 @@ export function initializeMeetVisuals(loadReplayDate, currentDate) {
       replayEmpty.textContent = "Choose a date before today.";
       return;
     }
-    loadReplayDate(replayDate.value);
-  });
-  slider.addEventListener("input", renderReplay);
-  function applyManualTime() {
-    if (!slider.dataset.date) return;
-    const match = /^(0?[1-9]|1[0-2]):([0-5][0-9])(?::([0-5][0-9]))?\s*([ap]m)$/i.exec(manualTime.value.trim());
-    if (!match) {
-      manualTime.setAttribute("aria-invalid", "true");
-      manualTimeError.textContent = "Enter a time with AM or PM, such as 3:36 PM.";
+    const date = replayDate.value;
+    if (dayStart(currentDate()) - dayStart(date) < 29 * dayMs) {
+      loadReplayDate(date);
       return;
     }
-    const [, hour, minute, second = "0", period] = match;
-    const hours = Number(hour) % 12 + (period.toUpperCase() === "PM" ? 12 : 0);
-    const seconds = hours * 3600 + Number(minute) * 60 + Number(second);
-    slider.value = String(dayStart(slider.dataset.date) + seconds * 1000);
-    renderReplay();
-  }
-
-  manualTime.addEventListener("change", applyManualTime);
-  manualTime.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    applyManualTime();
+    replayBody.hidden = true;
+    replayEmpty.hidden = false;
+    replayEmpty.textContent = "Loading saved Meet sessions…";
+    try {
+      const archive = await loadArchive(date.slice(0, 7));
+      if (version !== replayVersion) return;
+      archivedReplay = { date, rows: archive.rows };
+      prepareReplay();
+    } catch (error) {
+      if (version === replayVersion) replayEmpty.textContent = error.message;
+    }
   });
-  all.addEventListener("click", () => {
-    selectedEmployee = null;
-    selectedSession = null;
-    renderLive();
-  });
-
   return {
-    update(rows, currentDate, timestamp, includesToday) {
+    update(rows, today) {
       results = rows;
-      today = currentDate;
-      capturedAt = timestamp;
-      const dates = [...new Set(rows.map((row) => row.attendanceDate))].sort();
-      const liveDates = includesToday && !dates.includes(today) ? [...dates, today].sort() : dates;
-      fillDates(liveDate, liveDates, today);
-      if (!replayDate.value) replayDate.value = dates.filter((date) => date < today).at(-1) ?? "";
-      if (activeTab === "live") renderLive();
-      else if (activeTab === "replay") prepareReplay();
+      if (!replayDate.value) {
+        replayDate.value = rows.map((row) => row.attendanceDate).filter((date) => date < today).sort().at(-1) ?? "";
+      }
+      if (activeTab === "replay") prepareReplay();
     },
     clear() {
       results = [];
-      selectedEmployee = selectedSession = null;
-      liveDate.replaceChildren();
-      liveDate.disabled = true;
+      archiveVersion += 1;
+      replayVersion += 1;
+      archivedReplay = null;
+      archiveRows.replaceChildren();
+      archiveTable.hidden = true;
+      archiveStatus.textContent = "";
       replayEmpty.textContent = replayDate.value ? "Waiting for the Meet preview for this date."
         : "Choose a past date to load its Meet replay.";
-      delete slider.dataset.date;
       replayBody.hidden = true;
       replayEmpty.hidden = false;
-      atTime.replaceChildren();
-      events.replaceChildren();
-      renderLive();
+      replayBody.replaceChildren();
     },
   };
 }

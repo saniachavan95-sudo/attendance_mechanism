@@ -89,7 +89,7 @@
           <form id="daymark-pair-form">
             <label for="daymark-pair-code">Daymark pairing code</label>
             <input id="daymark-pair-code" name="code" required autocomplete="off" spellcheck="false">
-            <button class="primary-button" type="submit">Connect to owner’s PC</button>
+            <button class="primary-button" type="submit">Connect to Daymark</button>
           </form>
           <p id="daymark-pair-status" role="status"></p>
         </section>
@@ -101,6 +101,7 @@
               <div class="hr-nav-group">
                 <p class="hr-dashboard-label">Attendance</p>
                 <a href="#wfh-meet-import">Import from Google Meet</a>
+                <a href="#wfh-saved-records">Saved WFH Records</a>
               </div>
               <div class="hr-nav-group">
                 <p class="hr-dashboard-label">Reports</p>
@@ -353,13 +354,105 @@
               <section id="wfh-meet-import" class="panel wfh-form-panel" aria-labelledby="wfh-meet-title" tabindex="-1" hidden>
                 <h3 id="wfh-meet-title">Import Google Meet attendance</h3>
                 <div class="meet-visual-tabs" role="tablist" aria-label="Google Meet preview views">
-                  <button id="meet-visual-setup-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-setup" aria-selected="false" tabindex="-1" hidden>Google Meet setup</button>
-                  <button id="meet-visual-live-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-live" aria-selected="true">Attendance</button>
+                  <button id="meet-visual-records-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-records" aria-selected="true">Live GMeet Records</button>
+                  <button id="meet-visual-archive-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-archive" aria-selected="false" tabindex="-1">Saved Meet Records</button>
                   <button id="meet-visual-replay-tab" class="secondary-button" type="button" role="tab" aria-controls="meet-visual-replay" aria-selected="false" tabindex="-1">Day replay</button>
                 </div>
-                <section id="meet-visual-setup" class="meet-visual-panel" role="tabpanel" aria-labelledby="meet-visual-setup-tab" hidden>
+                <p id="wfh-meet-status" class="wfh-help" role="status"></p>
+                <div id="meet-visual-records" role="tabpanel" aria-labelledby="meet-visual-records-tab">
+                  <p class="wfh-help">For dates including today, the preview refreshes every minute while open.</p>
+                  <form id="wfh-meet-preview-form" class="wfh-form">
+                    <label>From date <input id="wfh-meet-from" type="date" required /></label>
+                    <label>To date <input id="wfh-meet-to" type="date" required /></label>
+                    <div class="wfh-form-actions">
+                      <button class="primary-button" type="submit">Refresh Google Meet</button>
+                    </div>
+                  </form>
+                  <div id="wfh-meet-filter" class="wfh-filter-panel" hidden>
+                    <label>Show employee
+                      <select id="wfh-meet-employee"><option value="">All employees</option></select>
+                    </label>
+                    <p id="wfh-meet-filter-count" class="wfh-help" role="status"></p>
+                  </div>
+                  <div id="wfh-meet-results" class="table-wrap" hidden>
+                    <table class="workbooks-table">
+                      <thead><tr><th>Employee</th><th>Joined as (Google Meet)</th><th>Attendance date</th><th>First join (IST)</th><th>Last leave (IST)</th><th>Meet status</th><th>Sessions</th><th>Total time in Meet</th><th>Tracked camera off</th><th>Save status</th></tr></thead>
+                      <tbody id="wfh-meet-rows"></tbody>
+                    </table>
+                  </div>
+                  <form id="wfh-meet-approval-form" hidden>
+                    <p class="wfh-help">Existing attendance is kept. Run a new preview after open sessions end.</p>
+                    <button id="wfh-meet-save" class="primary-button" type="submit" disabled>Save all eligible attendance</button>
+                    <p id="wfh-meet-save-status" class="wfh-help" role="status"></p>
+                  </form>
+                </div>
+                <section id="meet-visual-archive" class="meet-visual-panel" role="tabpanel" aria-labelledby="meet-visual-archive-tab" hidden>
+                  <div class="meet-visual-heading">
+                    <h3>Saved Meet Records</h3>
+                    <label>Month <input id="meet-archive-month" type="month"></label>
+                  </div>
+                  <p class="wfh-help">Daymark saves completed sessions for linked employees automatically while the server is running. Saved records are available for monthly workbook sync.</p>
+                  <p id="meet-archive-status" class="wfh-help" role="status"></p>
+                  <div id="meet-archive-table" class="table-wrap" hidden>
+                    <table class="workbooks-table" aria-label="Saved Google Meet attendance">
+                      <thead><tr><th scope="col">Date</th><th scope="col">Employee</th><th scope="col">Sessions</th><th scope="col">Time in Meet</th></tr></thead>
+                      <tbody id="meet-archive-rows"></tbody>
+                    </table>
+                  </div>
+                </section>
+                <section id="meet-visual-replay" class="meet-visual-panel" role="tabpanel" aria-labelledby="meet-visual-replay-tab" hidden>
+                  <div class="meet-visual-heading">
+                    <h3>Day replay</h3>
+                    <label>Past date <input id="meet-replay-date" type="date"></label>
+                  </div>
+                  <p id="meet-replay-empty" class="wfh-help">Choose a past date to load its Meet replay.</p>
+                  <div id="meet-replay-body" class="meet-replay-employees" hidden></div>
+                  <template id="meet-replay-employee-template">
+                    <details class="meet-replay-employee">
+                      <summary>
+                        <span data-employee-name></span>
+                        <strong data-meet-total></strong>
+                      </summary>
+                      <div class="table-wrap">
+                        <table class="workbooks-table">
+                          <thead><tr><th scope="col">Session</th><th scope="col">Joined (IST)</th><th scope="col">Left (IST)</th><th scope="col">Duration</th></tr></thead>
+                          <tbody></tbody>
+                        </table>
+                      </div>
+                    </details>
+                  </template>
+                </section>
+              </section>
+
+              <section id="wfh-saved-records" class="panel wfh-form-panel" aria-labelledby="wfh-saved-records-title" tabindex="-1" hidden>
+                <div class="meet-visual-heading">
+                  <h3 id="wfh-saved-records-title">Saved WFH Records</h3>
+                  <label>Month <input id="wfh-saved-month" type="month"></label>
+                  <button id="wfh-saved-refresh" class="secondary-button" type="button">Refresh</button>
+                </div>
+                <p id="wfh-saved-records-status" class="wfh-help" role="status"></p>
+                <div id="wfh-saved-records-table" class="table-wrap" hidden>
+                  <table class="workbooks-table" aria-labelledby="wfh-saved-records-title">
+                    <thead><tr><th scope="col">Date</th><th scope="col">Employee</th><th scope="col">Check-in (IST)</th><th scope="col">Check-out (IST)</th><th scope="col">Time in Meet</th><th scope="col">Source</th></tr></thead>
+                    <tbody id="wfh-saved-records-rows"></tbody>
+                  </table>
+                </div>
+              </section>
+
+              <details id="wfh-advanced-settings" class="panel wfh-form-panel wfh-testing" aria-labelledby="wfh-advanced-settings-title" hidden>
+                <summary id="wfh-advanced-settings-title">Advanced settings</summary>
+                <p id="wfh-camera-status" class="wfh-help">Live camera monitoring is off.</p>
+                <button id="wfh-settings-edit" class="secondary-button" type="button" aria-controls="wfh-settings-form" aria-expanded="false">Edit settings</button>
+                <form id="wfh-settings-form" class="wfh-form" hidden>
+                  <label>Configured attendance provider <select id="wfh-provider"><option value="DAYMARK_MANUAL">Daymark HR entry</option><option value="GOOGLE_MEET" disabled>Google Meet (use the attendance preview above)</option></select></label>
+                  <label>Daily camera OFF allowance (minutes) <input id="wfh-allowance" type="number" min="0" max="1440" step="1" required /></label>
+                  <label class="wfh-checkbox"><input id="wfh-notifications-enabled" type="checkbox" /> Save camera allowance exceedances</label>
+                  <label>Data retention (days) <input id="wfh-retention" type="number" min="1" max="3650" required /></label>
+                  <button class="primary-button" type="submit">Save settings</button>
+                </form>
+                <section class="meet-visual-panel" aria-labelledby="meet-setup-heading">
                 <div id="wfh-meet-setup">
-                  <h3>Google Meet setup</h3>
+                  <h3 id="meet-setup-heading">Google Meet setup</h3>
                   <form id="wfh-meet-setup-form" class="wfh-form">
                     <label>Recurring Meet link or code <input id="wfh-meet-link" type="text" maxlength="512" required /></label>
                     <label id="wfh-meet-client-upload">Google Desktop client JSON <input id="wfh-meet-client-file" type="file" accept=".json,application/json" /></label>
@@ -378,87 +471,6 @@
                 <p id="wfh-meet-connect-status" class="wfh-help" role="status"></p>
                 <a id="wfh-meet-sign-in" class="secondary-button" target="_blank" rel="noopener noreferrer" hidden>Continue to Google sign-in</a>
                 </section>
-                <p id="wfh-meet-status" class="wfh-help" role="status"></p>
-                <div id="meet-visual-live" role="tabpanel" aria-labelledby="meet-visual-live-tab">
-                <p class="wfh-help">For dates including today, the preview refreshes every minute while open.</p>
-                  <section class="meet-visual-panel" aria-labelledby="meet-visual-people-title">
-                    <div class="meet-visual-heading">
-                      <h3 id="meet-visual-people-title">Who’s in Meet</h3>
-                      <label>Attendance date <select id="meet-visual-date" disabled></select></label>
-                    </div>
-                    <div id="meet-visual-groups"><p class="wfh-help">Refresh Google Meet to load participants.</p></div>
-                  </section>
-                  <section class="meet-visual-panel" aria-labelledby="meet-session-timeline-title">
-                    <div class="meet-visual-heading">
-                      <h3 id="meet-session-timeline-title">Session timeline</h3>
-                      <button id="meet-timeline-all" type="button" class="secondary-button" hidden>Show all employees</button>
-                    </div>
-                    <div id="meet-session-timeline" class="meet-session-timeline"></div>
-                    <p id="meet-session-detail" class="meet-session-detail" role="status" hidden></p>
-                  </section>
-                <form id="wfh-meet-preview-form" class="wfh-form">
-                  <label>From date <input id="wfh-meet-from" type="date" required /></label>
-                  <label>To date <input id="wfh-meet-to" type="date" required /></label>
-                  <div class="wfh-form-actions">
-                    <button class="primary-button" type="submit">Refresh Google Meet</button>
-                  </div>
-                </form>
-                <div id="wfh-meet-filter" class="wfh-filter-panel" hidden>
-                  <label>Show employee
-                    <select id="wfh-meet-employee"><option value="">All employees</option></select>
-                  </label>
-                  <p id="wfh-meet-filter-count" class="wfh-help" role="status"></p>
-                </div>
-                <div id="wfh-meet-results" class="table-wrap" hidden>
-                  <table class="workbooks-table">
-                    <thead><tr><th>Employee</th><th>Joined as (Google Meet)</th><th>Attendance date</th><th>First join (IST)</th><th>Last leave (IST)</th><th>Meet status</th><th>Sessions</th><th>Total time in Meet</th><th>Tracked camera off</th><th>Save status</th></tr></thead>
-                    <tbody id="wfh-meet-rows"></tbody>
-                  </table>
-                </div>
-                <form id="wfh-meet-approval-form" hidden>
-                  <p class="wfh-help">Existing attendance is kept. Run a new preview after open sessions end.</p>
-                  <button id="wfh-meet-save" class="primary-button" type="submit" disabled>Save all eligible attendance</button>
-                  <p id="wfh-meet-save-status" class="wfh-help" role="status"></p>
-                </form>
-                </div>
-                <section id="meet-visual-replay" class="meet-visual-panel" role="tabpanel" aria-labelledby="meet-visual-replay-tab" hidden>
-                  <div class="meet-visual-heading">
-                    <h3>Day replay</h3>
-                    <label>Past date <input id="meet-replay-date" type="date"></label>
-                  </div>
-                  <p id="meet-replay-empty" class="wfh-help">Choose a past date to load its Meet replay.</p>
-                  <div id="meet-replay-body" hidden>
-                    <label class="meet-replay-manual" for="meet-replay-manual-time">
-                      Set time (IST)
-                      <input id="meet-replay-manual-time" type="text" placeholder="3:36 PM" size="13" maxlength="14" autocomplete="off" aria-describedby="meet-replay-time-error">
-                      <span id="meet-replay-time-error" role="status"></span>
-                    </label>
-                    <label class="meet-replay-slider" for="meet-replay-time">
-                      Replay time <output id="meet-replay-clock" for="meet-replay-time"></output>
-                      <input id="meet-replay-time" type="range">
-                    </label>
-                    <div class="meet-replay-columns">
-                      <section id="meet-replay-people" aria-label="Participants at the selected time"></section>
-                      <section aria-label="Join and leave events">
-                        <h4>Events up to this time</h4>
-                        <ol id="meet-replay-events"></ol>
-                      </section>
-                    </div>
-                  </div>
-                </section>
-              </section>
-
-              <details id="wfh-advanced-settings" class="panel wfh-form-panel wfh-testing" aria-labelledby="wfh-advanced-settings-title" hidden>
-                <summary id="wfh-advanced-settings-title">Advanced settings</summary>
-                <p id="wfh-camera-status" class="wfh-help">Live camera monitoring is off.</p>
-                <button id="wfh-settings-edit" class="secondary-button" type="button" aria-controls="wfh-settings-form" aria-expanded="false">Edit settings</button>
-                <form id="wfh-settings-form" class="wfh-form" hidden>
-                  <label>Configured attendance provider <select id="wfh-provider"><option value="DAYMARK_MANUAL">Daymark HR entry</option><option value="GOOGLE_MEET" disabled>Google Meet (use the attendance preview above)</option></select></label>
-                  <label>Daily camera OFF allowance (minutes) <input id="wfh-allowance" type="number" min="0" max="1440" step="1" required /></label>
-                  <label class="wfh-checkbox"><input id="wfh-notifications-enabled" type="checkbox" /> Save camera allowance exceedances</label>
-                  <label>Data retention (days) <input id="wfh-retention" type="number" min="1" max="3650" required /></label>
-                  <button class="primary-button" type="submit">Save settings</button>
-                </form>
                 <form id="wfh-camera-team-form" class="wfh-form">
                   <h3>Employee camera monitoring</h3>
                   <p class="wfh-help">Generate one private code per employee. The code expires in 20 minutes after issue.</p>
@@ -593,24 +605,6 @@
           </div>
         </dialog>
 
-        <dialog id="wfh-sync-dialog" class="wfh-sync-dialog" aria-labelledby="wfh-sync-title">
-          <div class="wfh-sync-shell">
-            <div class="wfh-panel-heading">
-              <div><p class="eyebrow">DETAILED REPORT · HR ONLY</p><h2 id="wfh-sync-title">Sync WFH Attendance</h2></div>
-              <button id="wfh-sync-close" class="secondary-button" type="button">Close</button>
-            </div>
-            <p id="wfh-sync-status" class="preview-status"></p>
-            <fieldset id="wfh-sync-employee-picker" class="wfh-sync-employee-picker">
-              <legend>Select employees to include</legend>
-              <div id="wfh-sync-employee-list"></div>
-            </fieldset>
-            <button id="wfh-sync-preview" class="secondary-button" type="button">Preview proposed changes</button>
-            <div id="wfh-sync-proposals" class="wfh-sync-proposals" hidden></div>
-            <div class="wfh-sync-actions">
-              <button id="wfh-sync-apply" class="primary-button" type="button" hidden>Apply approved WFH records</button>
-            </div>
-          </div>
-        </dialog>
       </main>
 
       <footer class="footer">

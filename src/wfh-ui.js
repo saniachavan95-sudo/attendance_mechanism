@@ -26,10 +26,35 @@ async function requestJson(url, options = {}) {
   try {
     payload = await response.json();
   } catch {
-    throw new Error("The WFH service returned an unreadable response.");
+    throw Object.assign(new Error("The WFH service returned an unreadable response."), { status: response.status });
   }
-  if (!response.ok) throw new Error(payload.error || "The WFH request could not be completed.");
+  if (!response.ok) {
+    const fallback = "The WFH request could not be completed.";
+    const detail = /reserved for the owner|only the owner/i.test(payload.error) ? fallback : payload.error;
+    throw Object.assign(new Error(detail || fallback), { status: response.status });
+  }
   return payload;
+}
+
+async function loadSavedMeetArchive(month) {
+  try {
+    return await requestJson("/api/hr/wfh/meet-archive?month=" + encodeURIComponent(month));
+  } catch (error) {
+    if (error.status !== 403 && error.status !== 404) throw error;
+  }
+
+  const { attendance, mappings } = await requestJson("/api/hr/wfh");
+  const names = new Map(mappings.map((mapping) => [mapping.personId, mapping.employeeName]));
+  const rows = attendance
+    .filter((record) => record.source === "GOOGLE_MEET" && record.attendanceDate.startsWith(month + "-"))
+    .map((record) => ({
+      personId: record.personId,
+      employeeName: names.get(record.personId) ?? "Employee",
+      attendanceDate: record.attendanceDate,
+      sessions: record.meetSessions?.length ? record.meetSessions :
+        [{ checkInAt: record.checkInAt, checkOutAt: record.checkOutAt }],
+    }));
+  return { rows, message: "" };
 }
 
 function postOptions(payload) {
@@ -388,10 +413,41 @@ function renderSettings() {
   byId("wfh-camera-status").textContent = monitoring;
 }
 
+function renderSavedWfhRecords() {
+  const picker = byId("wfh-saved-month");
+  if (!picker.value) picker.value = todayInIndia().slice(0, 7);
+  const employees = new Map(state.mappings.map(({ personId, employeeName }) => [personId, employeeName]));
+  const records = state.attendance
+    .filter((record) => record.status === "WFH" && record.attendanceDate.startsWith(picker.value + "-"))
+    .toSorted((a, b) => b.attendanceDate.localeCompare(a.attendanceDate) ||
+      (employees.get(a.personId) ?? a.personId).localeCompare(employees.get(b.personId) ?? b.personId));
+
+  byId("wfh-saved-records-rows").replaceChildren(...records.map((record) => {
+    const row = document.createElement("tr");
+    const employee = employees.get(record.personId);
+    const fromMeet = record.source === "GOOGLE_MEET";
+    const seconds = fromMeet ? dailyMeetSeconds(record.meetSessions?.length ? record.meetSessions : [record], record.attendanceDate) : null;
+    row.append(
+      makeCell(formatMeetDate(record.attendanceDate)),
+      makeCell(employee ? employee + " (" + record.personId + ")" : record.personId),
+      makeCell(formatMeetClock(record.checkInAt)),
+      makeCell(formatMeetClock(record.checkOutAt)),
+      makeCell(seconds === null ? "—" : durationLabel(seconds)),
+      makeCell(fromMeet ? "Google Meet" : record.source === "DAYMARK_MANUAL" ? "Manual entry" : record.source),
+    );
+    return row;
+  }));
+  byId("wfh-saved-records-table").hidden = records.length === 0;
+  byId("wfh-saved-records-status").textContent = records.length
+    ? records.length + (records.length === 1 ? " saved WFH record" : " saved WFH records")
+    : "No saved WFH records for this month.";
+}
+
 function render() {
   byId("hr-overview-employees").textContent = String(state.mappings.filter((mapping) => mapping.mappingStatus === "ACTIVE").length);
   renderMappings();
   renderSettings();
+  if (!byId("wfh-saved-records").hidden) renderSavedWfhRecords();
 }
 
 export async function refreshWfhRoster() {
@@ -479,10 +535,15 @@ function showDashboardSection(focus = false) {
     const focusTarget = target instanceof HTMLDetailsElement ? target.querySelector("summary") : target;
     focusTarget.focus({ preventScroll: true });
     window.scrollTo(0, 0);
+    if (target.id === "wfh-saved-records") void refreshWfhRoster();
   }
 }
 
 function initializeHandlers() {
+  byId("wfh-saved-month").addEventListener("change", () => {
+    if (state && csrfToken) renderSavedWfhRecords();
+  });
+  byId("wfh-saved-refresh").addEventListener("click", refreshWfhRoster);
   byId("hr-attendance-chart-view").addEventListener("click", () => {
     rosterView = "chart";
     renderRosterView();
@@ -641,7 +702,7 @@ function initializeHandlers() {
     meetFrom.value = meetTo.value = date;
     resetMeetReview();
     void refreshMeet(true);
-  }, todayInIndia);
+  }, todayInIndia, loadSavedMeetArchive);
   let reviewVersion = 0;
   let meetPreviewId = null;
   let savingMeet = false;
@@ -756,7 +817,7 @@ function initializeHandlers() {
       approvalForm.hidden = eligibleRows.size === 0;
       if (employeesInPreview.has(selectedEmployee)) employeeFilter.value = selectedEmployee;
       filterMeetRows();
-      meetVisuals.update(preview.rows, today, refreshedAt, meetFrom.value <= today && meetTo.value >= today);
+      meetVisuals.update(preview.rows, today);
       const skipped = preview.skippedParticipants
         ? " Skipped " + preview.skippedParticipants + " participant record(s) without a usable Google identity."
         : "";
@@ -897,9 +958,6 @@ export async function initializeWfhInterface(token) {
   const canManage = byId("hr-view").dataset.manage !== "false";
   byId("hr-roster-login-field").hidden = !canManage;
   byId("hr-roster-form-title").hidden = !canManage;
-  const setupTab = byId("meet-visual-setup-tab");
-  setupTab.hidden = !canManage;
-  if (setupTab.getAttribute("aria-selected") === "true") byId("meet-visual-live-tab").click();
   byId("wfh-meet-connect-actions").hidden = !canManage;
   csrfToken = token;
   if (!initialized) {
@@ -923,6 +981,9 @@ export async function initializeWfhInterface(token) {
 
 export function resetWfhInterface() {
   csrfToken = "";
+  byId("wfh-saved-records-rows").replaceChildren();
+  byId("wfh-saved-records-table").hidden = true;
+  byId("wfh-saved-records-status").textContent = "";
   rosterView = "chart";
   byId("hr-attendance-chart-rows").replaceChildren();
   byId("hr-attendance-month").value = "";

@@ -25,10 +25,6 @@ import {
   getWorkbookPreviewFillColor,
   getWorkbookPreviewDimensions,
 } from "./workbook-preview.js";
-import {
-  meetRangeForWfhWorkbook,
-  previewWfhWorkbookSync,
-} from "./wfh-sync.js";
 import { resetWfhInterface, initializeWfhInterface, refreshWfhRoster } from "./wfh-ui.js";
 import "./style.css";
 import "./remember-me.css";
@@ -103,7 +99,6 @@ let excelJsPromise;
 let canManage = false;
 let csrfToken = null;
 let activeEmployeePreview = null;
-let activeWfhSync = null;
 const employeeScheduleSaveQueues = new Map();
 
 function getExcelJS() {
@@ -257,7 +252,7 @@ async function showDashboard(session) {
     pairingPanel.hidden = paired;
     pairingForm.hidden = session.user.role !== "hr";
     pairingStatus.textContent = paired ? "" : session.user.role === "hr"
-      ? "Enter the one-time code from the owner."
+      ? "Enter your one-time Daymark pairing code."
       : "HR needs to pair this laptop before reports can be viewed.";
     if (!paired) {
       elements.hrView.hidden = true;
@@ -391,7 +386,7 @@ function renderHrWorkbooks(records) {
         syncButton.type = "button";
         syncButton.textContent = "Sync WFH Attendance";
         syncButton.setAttribute("aria-label", `Sync WFH attendance into ${record.filename}`);
-        syncButton.addEventListener("click", () => openWfhSync(record, syncButton));
+        syncButton.addEventListener("click", () => syncWfhAttendance(record, syncButton));
         actionCell.append(syncButton);
       }
     }
@@ -1340,177 +1335,24 @@ async function createSimplifiedReport(record, button) {
   }
 }
 
-function setWfhSyncStatus(text, isError = false) {
-  const status = document.querySelector("#wfh-sync-status");
-  status.textContent = text;
-  status.classList.toggle("message-error", isError);
-}
-
-function renderWfhSyncPreview() {
-  const container = document.querySelector("#wfh-sync-proposals");
-  const active = activeWfhSync;
-  container.replaceChildren();
-  for (const [index, proposal] of active.preview.entries()) {
-    const item = document.createElement("article");
-    item.className = `wfh-sync-proposal${proposal.conflict ? " is-conflict" : ""}`;
-    const label = document.createElement("label");
-    const checkbox = document.createElement("input");
-    checkbox.type = "checkbox";
-    checkbox.checked = !proposal.conflict;
-    checkbox.disabled = Boolean(proposal.conflict);
-    checkbox.dataset.proposalIndex = String(index);
-    const title = document.createElement("span");
-    title.textContent = `${proposal.employeeName ?? proposal.employee?.name ?? proposal.personId} · ${proposal.personId} · ${proposal.attendanceDate}`;
-    label.append(checkbox, title);
-    const details = document.createElement("p");
-    details.textContent = proposal.officeAttendance
-      ? "Office punches kept. WFH skipped for this date."
-      : proposal.conflict
-      ? `Conflict: ${proposal.conflict}`
-      : `${proposal.needsTimeFormat ? "Format existing Excel times. " : proposal.alreadySynced ? "Already synchronized; no changes needed. " : "Proposed status: WFH. "}${proposal.record.checkInAt ? `Check-in: ${proposal.record.checkInAt}. ` : ""}Check-out: ${proposal.record.checkOutAt ?? "pending; will remain blank"}. ${proposal.cameraRemark}`;
-    item.append(label, details);
-    container.append(item);
-  }
-  container.hidden = false;
-  document.querySelector("#wfh-sync-apply").hidden = false;
-  updateWfhSyncApplyLabel();
-}
-
-function updateWfhSyncApplyLabel() {
-  const count = document.querySelectorAll("#wfh-sync-proposals input[type=checkbox]:checked").length;
-  document.querySelector("#wfh-sync-apply").textContent = `Apply approved WFH records (${count})`;
-  document.querySelector("#wfh-sync-apply").disabled = count === 0;
-}
-
-async function fetchMeetAttendanceForWorkbook(employees, reportMonth) {
-  const range = meetRangeForWfhWorkbook(employees, reportMonth);
-  if (!range) return "The workbook has no dates eligible for Google Meet lookup.";
-  let saved = 0;
-  try {
-    const { previewId, rows } = await requestJson("/api/hr/wfh/meet-preview", postOptionsForMain({
-      fromDate: range.fromDate, toDate: range.toDate, sample: false,
-    }));
-    const rowIds = rows.filter((row) => !row.blockedReason &&
-      range.employeeDays.has(JSON.stringify([row.personId, row.attendanceDate]))).map((row) => row.approvalId);
-    for (let start = 0; start < rowIds.length; start += 1000) {
-      const result = await requestJson("/api/hr/wfh/meet-approve", postOptionsForMain({
-        previewId, rowIds: rowIds.slice(start, start + 1000),
-      }));
-      saved += result.saved.length;
-    }
-    return `Google Meet checked ${range.fromDate} to ${range.toDate}. ${saved} new attendance record(s) saved to Daymark.`;
-  } catch (error) {
-    return `Could not finish fetching Google Meet attendance: ${error.message} The preview uses attendance already saved in Daymark.`;
-  }
-}
-
-async function openWfhSync(record, button) {
-  if (!record.canSyncWfh) {
-    setMessage(elements.hrWorkbooksError, "This report does not support WFH sync.");
-    return;
-  }
+async function syncWfhAttendance(record, button) {
   button.disabled = true;
+  elements.hrWorkbooksError.hidden = true;
+  setMessage(elements.hrWorkbooksSuccess, "Syncing saved WFH records for " + record.reportMonth + "…");
   try {
-    const workbook = await loadHrWorkbook(record.id);
-    const employees = extractDetailedReportEmployees(workbook);
-    const meetSummary = await fetchMeetAttendanceForWorkbook(employees, record.reportMonth);
-    const wfhData = await requestJson("/api/hr/wfh");
-    activeWfhSync = { record, workbook, employees, wfhData, meetSummary, preview: [] };
-    const employeeList = document.querySelector("#wfh-sync-employee-list");
-    employeeList.replaceChildren();
-    for (const employee of employees) {
-      const label = document.createElement("label");
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = true;
-      checkbox.value = employee.personId;
-      const name = document.createElement("span");
-      name.textContent = `${employee.name} (${employee.personId})`;
-      label.append(checkbox, name);
-      employeeList.append(label);
-    }
-    document.querySelector("#wfh-sync-proposals").replaceChildren();
-    document.querySelector("#wfh-sync-proposals").hidden = true;
-    document.querySelector("#wfh-sync-apply").hidden = true;
-    document.querySelector("#wfh-sync-preview").disabled = false;
-    document.querySelector("#wfh-sync-apply").disabled = true;
-    document.querySelector("#wfh-sync-dialog").showModal();
-    await previewWfhSync();
+    const url = "/api/hr/workbooks/" + encodeURIComponent(record.id);
+    const summary = await requestJson(url + "/sync-wfh", postOptionsForMain({ updatedAt: record.updatedAt }));
+    await refreshHrWorkbookList();
+    setMessage(elements.hrWorkbooksSuccess,
+      summary.matchedCount === 0 ? "No saved WFH records for " + record.reportMonth + "." :
+        summary.applied + " WFH entries added, " + summary.formatted + " reformatted, " +
+        summary.alreadySynced + " already current, and " + summary.conflictCount + " skipped. " +
+        "Use Create simplified to generate the report from this detailed workbook.");
   } catch (error) {
-    setMessage(elements.hrWorkbooksError, error instanceof Error ? error.message : "The WFH synchronization preview could not be opened.");
+    elements.hrWorkbooksSuccess.hidden = true;
+    setMessage(elements.hrWorkbooksError, error instanceof Error ? error.message : "WFH synchronization could not be saved.");
   } finally {
     button.disabled = false;
-  }
-}
-
-async function previewWfhSync() {
-  if (!activeWfhSync) return;
-  const selectedPersonIds = new Set(
-    [...document.querySelectorAll("#wfh-sync-employee-list input:checked")].map((input) => input.value),
-  );
-  if (selectedPersonIds.size === 0) {
-    setWfhSyncStatus("Select at least one employee.", true);
-    return;
-  }
-  try {
-    activeWfhSync.preview = previewWfhWorkbookSync(
-      activeWfhSync.workbook,
-      activeWfhSync.wfhData.attendance,
-      {
-        reportMonth: activeWfhSync.record.reportMonth,
-        selectedPersonIds,
-        timeZone: activeWfhSync.wfhData.settings.timeZone,
-        cameraOffByDay: activeWfhSync.wfhData.cameraOffByDay,
-        mappings: activeWfhSync.wfhData.mappings,
-      },
-    );
-    if (activeWfhSync.preview.length === 0) {
-      setWfhSyncStatus(activeWfhSync.meetSummary + " No WFH attendance records match the selected employees and report month.");
-      document.querySelector("#wfh-sync-proposals").replaceChildren();
-      document.querySelector("#wfh-sync-proposals").hidden = true;
-      document.querySelector("#wfh-sync-apply").hidden = true;
-      return;
-    }
-    renderWfhSyncPreview();
-    const officeDays = activeWfhSync.preview.filter((proposal) => proposal.officeAttendance).length;
-    const conflicts = activeWfhSync.preview.filter((proposal) => proposal.conflict && !proposal.officeAttendance).length;
-    setWfhSyncStatus(activeWfhSync.meetSummary + " Office punches kept on " + officeDays +
-      " date(s) with matching WFH records. " + conflicts + " other conflict(s) require review.");
-  } catch (error) {
-    setWfhSyncStatus(error instanceof Error ? error.message : "The proposed changes could not be calculated.", true);
-  }
-}
-
-async function applyWfhSync() {
-  if (!activeWfhSync) return;
-  const attendanceIds = [...document.querySelectorAll("#wfh-sync-proposals input[type=checkbox]:checked")]
-    .map((input) => activeWfhSync.preview[Number(input.dataset.proposalIndex)].record.id);
-  if (!attendanceIds.length) {
-    setWfhSyncStatus("Approve at least one conflict-free proposal.", true);
-    return;
-  }
-  const applyButton = document.querySelector("#wfh-sync-apply");
-  applyButton.disabled = true;
-  setWfhSyncStatus("Applying approved records and saving the detailed draft…");
-  try {
-    const { id, filename, updatedAt } = activeWfhSync.record;
-    const url = "/api/hr/workbooks/" + encodeURIComponent(id);
-    const summary = await requestJson(url + "/sync-wfh", postOptionsForMain({ attendanceIds, updatedAt }));
-    if (summary.applied || summary.formatted) {
-      const download = await fetch(url + "/preview").catch(() => null);
-      if (download?.ok) downloadWorkbook(await download.blob(), filename);
-    }
-    document.querySelector("#wfh-sync-dialog").close();
-    activeWfhSync = null;
-    await refreshHrWorkbookList();
-    setMessage(
-      elements.hrWorkbooksSuccess,
-      `${summary.applied} WFH record(s) applied; ${summary.formatted} reformatted; ${summary.alreadySynced} already current; ${summary.conflictCount} excluded record(s) left out of sync.`,
-    );
-  } catch (error) {
-    setWfhSyncStatus(error instanceof Error ? error.message : "WFH synchronization could not be saved.", true);
-  } finally {
-    applyButton.disabled = false;
   }
 }
 
@@ -1975,17 +1817,6 @@ elements.workbookPreviewDialog.addEventListener("click", (event) => {
     elements.workbookPreviewDialog.close();
   }
 });
-document.querySelector("#wfh-sync-preview").addEventListener("click", previewWfhSync);
-document.querySelector("#wfh-sync-apply").addEventListener("click", applyWfhSync);
-document.querySelector("#wfh-sync-proposals").addEventListener("change", updateWfhSyncApplyLabel);
-document.querySelector("#wfh-sync-close").addEventListener("click", () => {
-  activeWfhSync = null;
-  document.querySelector("#wfh-sync-dialog").close();
-});
-document.querySelector("#wfh-sync-dialog").addEventListener("close", () => {
-  activeWfhSync = null;
-});
-
 elements.dropZone.addEventListener("dragover", (event) => {
   event.preventDefault();
   elements.dropZone.classList.add("is-dragging");

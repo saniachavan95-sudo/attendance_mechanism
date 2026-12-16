@@ -1202,7 +1202,7 @@
 }
 
 .meet-visual-tabs { margin: 14px 0 10px; }
-.meet-visual-tabs [aria-selected="true"], .meet-person-card[aria-pressed="true"] {
+.meet-visual-tabs [aria-selected="true"] {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent);
@@ -1221,93 +1221,37 @@
 .meet-visual-heading label { display: flex; gap: 6px; align-items: center; font-size: 12px; }
 .meet-visual-heading select { min-height: 32px; }
 
-.meet-visual-group-label {
-  margin: 10px 0 6px !important;
-  padding: 5px 8px;
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.meet-visual-group-label.is-live { color: var(--employee-present-text); background: var(--employee-present); }
-.meet-visual-group-label.has-left { color: var(--employee-absent-text); background: var(--employee-absent); }
-
-.meet-visual-cards {
+.meet-replay-employees {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
-  gap: 7px;
-}
-
-.meet-person-card {
-  display: grid;
-  justify-items: start;
-  min-height: 52px;
-  gap: 3px;
-  padding: 7px 9px;
-  white-space: normal;
-  text-align: left;
-}
-
-.meet-person-card span { color: var(--muted); font-weight: 500; }
-.meet-session-timeline { overflow-x: auto; }
-
-.meet-timeline-row {
-  display: grid;
-  grid-template-columns: minmax(115px, 22%) minmax(0, 1fr);
-  align-items: center;
   gap: 8px;
-  min-width: 420px;
-  margin: 4px 0;
-  font-size: 11px;
 }
 
-.meet-timeline-axis { display: flex; justify-content: space-between; gap: 4px; color: var(--muted); }
-.meet-timeline-track { position: relative; min-height: 25px; border-radius: 5px; background: var(--border); }
-.meet-timeline-block {
-  position: absolute;
-  top: 4px;
-  min-width: 4px;
-  height: 17px;
-  padding: 0;
-  border: 1px solid var(--surface);
-  border-radius: 5px;
-  background: var(--accent);
+.meet-replay-employee {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.meet-replay-employee > summary {
   cursor: pointer;
-}
-.meet-timeline-block.is-live { background: var(--employee-present-text); }
-.meet-timeline-now { position: absolute; z-index: 1; top: 0; bottom: 0; border-left: 1px dashed var(--ink); pointer-events: none; }
-.meet-timeline-unavailable { padding: 3px 6px; display: inline-block; color: var(--muted); }
-.meet-session-detail { margin: 10px 0 0; padding: 8px; border-radius: 6px; color: var(--ink); background: var(--accent-soft); font-size: 12px; }
-
-.meet-replay-slider { display: grid; gap: 5px; font-size: 12px; }
-.meet-replay-slider output { color: var(--accent); font-weight: 700; }
-.meet-replay-slider input { width: 100%; accent-color: var(--accent); }
-
-.meet-replay-columns {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
-  gap: 10px;
-  margin-top: 10px;
-}
-
-.meet-replay-columns section { padding: 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-.meet-replay-columns ul, .meet-replay-columns ol { max-height: 190px; overflow: auto; margin: 8px 0 0; padding-inline-start: 20px; font-size: 12px; }
-.meet-replay-columns li { margin-bottom: 5px; }
-
-.meet-replay-manual {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-  font-size: 12px;
+  padding: 10px 12px;
+  color: var(--ink);
+  font-size: 13px;
   font-weight: 650;
 }
 
-.meet-replay-manual input {
-  padding: 6px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  color: var(--ink);
-  background: var(--surface);
-  font: inherit;
+.meet-replay-employee > summary strong {
+  float: inline-end;
+  margin-inline-start: 10px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.meet-replay-employee[open] > summary {
+  background: var(--accent-soft);
+}
+
+.meet-replay-employee > summary:focus-visible {
+  outline-offset: -3px;
 }

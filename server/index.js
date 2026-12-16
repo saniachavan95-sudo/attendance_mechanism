@@ -281,7 +281,7 @@ async function hrEmployeeDirectory(username) {
 const hrReadPaths = new Set([
   "/api/hr/wfh", "/api/hr/wfh/meet-setup", "/api/hr/employee-directory", "/api/hr/employee-mappings",
   "/api/hr/employee-schedules", "/api/hr/retired-employee-ids", "/api/hr/paid-leave-probation",
-  "/api/hr/paid-leave-closing-balances", "/api/hr/workbooks",
+  "/api/hr/paid-leave-closing-balances", "/api/hr/workbooks", "/api/hr/wfh/meet-archive",
 ]);
 function pairedRequestRole(method, pathname) {
   if (method === "GET" && (pathname === "/api/workbooks" ||
@@ -410,7 +410,7 @@ app.use("/api", asyncRoute(async (req, res, next) => {
   if (!session) return res.status(401).json({ error: "Sign in to continue." });
   const pathname = req.originalUrl.split("?")[0];
   if (pairedRequestRole(req.method, pathname) !== session.role) {
-    return res.status(403).json({ error: "This action is reserved for the owner." });
+    return res.status(403).json({ error: "You do not have access to this feature." });
   }
   if (req.method !== "GET" && req.get("X-CSRF-Token") !== session.csrfToken) {
     return res.status(403).json({ error: "Refresh the page and sign in again." });
@@ -431,7 +431,7 @@ app.use("/api", asyncRoute(async (req, res, next) => {
   if (!upstream) return res.status(409).json({ error: "Pair this laptop with the main Daymark PC." });
   if (upstream.status === 401) {
     await upstream.body?.cancel();
-    return res.status(409).json({ error: "The pairing was revoked. Ask the owner for a new code." });
+    return res.status(409).json({ error: "This connection was revoked. Enter a new Daymark pairing code." });
   }
   for (const key of ["content-type", "content-disposition"]) {
     if (upstream.headers.has(key)) res.setHeader(key, upstream.headers.get(key));
@@ -465,7 +465,7 @@ app.post("/api/private-viewer/pair", requireLocalSync, asyncRoute(async (req, re
 }));
 function requireOwner(req, res, next) {
   if (req.session.role !== "owner" || viewerMode) {
-    return res.status(403).json({ error: "Only the owner can review private changes." });
+    return res.status(403).json({ error: "You do not have access to this feature." });
   }
   next();
 }
@@ -492,7 +492,7 @@ app.use("/api/hr", (req, res, next) => {
   const session = getSession(req);
   if (ownerConfigured && session?.role === "hr") {
     const allowed = pairedRequestRole(req.method, req.originalUrl.split("?")[0]) === "hr";
-    if (!allowed) return res.status(403).json({ error: "This action is reserved for the owner." });
+    if (!allowed) return res.status(403).json({ error: "You do not have access to this feature." });
     if (req.method === "PUT" && req.path.startsWith("/employee-mappings/") &&
         !containsOnlyKeys(req.body, ["employeeName", "joiningDate", "employeeType", "department"])) {
       return res.status(403).json({ error: "HR can edit employee profile fields only." });
@@ -995,6 +995,68 @@ app.post(
   }),
 );
 
+const archiveDayMs = 86_400_000;
+const meetArchiveStatus = { lastSavedAt: null, message: "Waiting for the automatic archive check." };
+let archivingMeet = false;
+let archivedMeeting = null;
+
+async function archiveMeetAttendance() {
+  if (archivingMeet) return;
+  archivingMeet = true;
+  try {
+    const setup = await readMeetSetup();
+    const meetingCode = parseMeetCode(setup?.meetingCode || process.env.DAYMARK_MEET_CODE);
+    if (!meetingCode || !hasSavedMeetAuthorization(setup)) {
+      meetArchiveStatus.message = "Connect the recurring meeting in Google Meet setup to enable automatic saving.";
+      return;
+    }
+    const accessToken = await refreshSavedMeetAccess(setup,
+      (expected, token) => ownerApproval.lock(() => updateMeetAuthorization(expected, token)));
+    if (!accessToken) throw new Error("Reconnect Google Meet to resume automatic saving.");
+    const [settings, mappings] = await Promise.all([readWfhSettings(), listEmployeeMappings()]);
+    const formatDate = new Intl.DateTimeFormat("en-CA", {
+      year: "numeric", month: "2-digit", day: "2-digit", timeZone: settings.timeZone,
+    });
+    const today = Date.parse(formatDate.format(new Date()) + "T00:00:00Z");
+    const dateAt = (time) => new Date(time).toISOString().slice(0, 10);
+    const lookback = archivedMeeting === meetingCode ? 7 : 29;
+    let saved = 0;
+    for (let start = today - lookback * archiveDayMs; start < today; start += 7 * archiveDayMs) {
+      const { rows } = await previewGoogleMeetAttendance({
+        fromDate: dateAt(start), toDate: dateAt(Math.min(today, start + 7 * archiveDayMs) - archiveDayMs),
+        timeZone: settings.timeZone, mappings, meetingCode, accessToken,
+      });
+      const completed = rows.filter((row) => row.personId && row.checkOutAt && row.sessions.length <= 1000);
+      const result = await ownerApproval.lock(() => saveApprovedMeetAttendance(completed));
+      saved += result.saved.length;
+    }
+    archivedMeeting = meetingCode;
+    meetArchiveStatus.lastSavedAt = new Date().toISOString();
+    meetArchiveStatus.message = saved ? "Saved " + saved + " new employee-day records." : "Archive is up to date.";
+  } catch (error) {
+    meetArchiveStatus.message = "Automatic archive paused. " + error.message;
+  } finally {
+    archivingMeet = false;
+  }
+}
+
+app.get("/api/hr/wfh/meet-archive", requireAuthentication, requireRole("hr"), asyncRoute(async (req, res) => {
+  const month = req.query.month;
+  if (typeof month !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    return res.status(400).json({ error: "Choose a valid archive month." });
+  }
+  const [attendance, mappings] = await Promise.all([listWfhAttendance(), listEmployeeMappings()]);
+  const employees = new Map(mappings.map((mapping) => [mapping.personId, mapping.employeeName]));
+  const rows = attendance.filter((record) => record.source === "GOOGLE_MEET" &&
+    record.attendanceDate.startsWith(month + "-")).map((record) => ({
+    personId: record.personId, employeeName: employees.get(record.personId) ?? "Employee",
+    attendanceDate: record.attendanceDate,
+    sessions: record.meetSessions?.length ? record.meetSessions :
+      [{ checkInAt: record.checkInAt, checkOutAt: record.checkOutAt }],
+  }));
+  return res.json({ rows, ...meetArchiveStatus });
+}));
+
 app.post(
   "/api/hr/wfh/meet-preview",
   requireAuthentication,
@@ -1391,10 +1453,10 @@ app.post(
   requireCsrfToken,
   asyncRoute(async (req, res) => {
     const { attendanceIds, updatedAt } = req.body ?? {};
-    if (!Array.isArray(attendanceIds) || !attendanceIds.length || attendanceIds.length > 3000 ||
-        attendanceIds.some((id) => typeof id !== "string" || !workbookIdPattern.test(id)) ||
+    if ((attendanceIds !== undefined && (!Array.isArray(attendanceIds) || !attendanceIds.length || attendanceIds.length > 3000 ||
+        attendanceIds.some((id) => typeof id !== "string" || !workbookIdPattern.test(id)))) ||
         !(updatedAt === null || typeof updatedAt === "string")) {
-      return res.status(400).json({ error: "Select valid WFH attendance records to sync." });
+      return res.status(400).json({ error: "Invalid WFH sync request." });
     }
     const stored = await readWorkbook(req.params.id);
     const record = stored?.record;
@@ -1402,7 +1464,7 @@ app.post(
         (!ownerConfigured && record.createdBy !== req.session.username)) {
       return res.status(404).json({ error: "Detailed draft report not found." });
     }
-    const changed = () => res.status(409).json({ error: "The workbook changed. Refresh Saved reports and preview WFH sync again." });
+    const changed = () => res.status(409).json({ error: "The workbook changed. Refresh Saved reports and sync WFH again." });
     if ((record.updatedAt ?? null) !== updatedAt) return changed();
 
     const startedAt = new Date().toISOString();
@@ -1412,9 +1474,9 @@ app.post(
     const preview = previewWfhWorkbookSync(workbook, attendance, {
       reportMonth: record.reportMonth, timeZone: settings.timeZone,
     });
-    const selected = new Set(attendanceIds);
-    const approved = preview.filter(({ record: entry, conflict }) => selected.has(entry.id) && !conflict);
-    if (approved.length !== selected.size) {
+    const selected = attendanceIds === undefined ? null : new Set(attendanceIds);
+    const approved = preview.filter(({ record: entry, conflict }) => !conflict && (!selected || selected.has(entry.id)));
+    if (selected && approved.length !== selected.size) {
       return res.status(409).json({ error: "Some approved WFH records changed. Reopen the sync preview." });
     }
     const keys = new Set(approved.map(({ personId, attendanceDate }) => personId + String.fromCharCode(0) + attendanceDate));
@@ -1443,7 +1505,7 @@ app.post(
     const completedAt = new Date().toISOString();
     await appendWfhSyncHistory({ startedAt, completedAt, status: "COMPLETED", source: "DAYMARK_MANUAL", recordsProcessed: applied });
     await writeWfhSettings({ ...(await readWfhSettings()), lastSuccessfulSynchronizationAt: completedAt });
-    return res.json({ applied, formatted, alreadySynced, conflictCount: conflicts.length });
+    return res.json({ applied, formatted, alreadySynced, conflictCount: conflicts.length, matchedCount: preview.length });
   }),
 );
 
@@ -1496,6 +1558,10 @@ if (activeRememberedSessions.length !== rememberedSessions.length) {
   await writeSessions(activeRememberedSessions);
 }
 app.listen(port, host, () => {
+  if (!viewerMode) {
+    setTimeout(() => { void archiveMeetAttendance(); }, 15_000).unref();
+    setInterval(() => { void archiveMeetAttendance(); }, 3_600_000).unref();
+  }
   console.log(`Daymark server listening on http://localhost:${port}`);
   if (host === "0.0.0.0") {
     const addresses = Object.values(os.networkInterfaces())
