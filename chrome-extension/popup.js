@@ -6,7 +6,7 @@ document.getElementById("connect").onclick = async () => {
     if (!/^[a-f0-9]{64}$/.test(pairing.code ?? pairing.token) || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(pairing.meetingCode)
       || !(Date.parse(pairing.expiresAt) > Date.now())) throw Error("Invalid or expired pairing code.");
     if (pairing.code) {
-      const response = await fetch("https://reebootz.taile41167.ts.net:8443/api/local/camera-team/enroll", {
+      const response = await fetch("https://brussels-scripts-hopkins-uni.trycloudflare.com/api/local/camera-team/enroll", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: pairing.code }), credentials: "omit",
       });
@@ -19,7 +19,7 @@ document.getElementById("connect").onclick = async () => {
     field.value = "";
     status.textContent = "Pairing saved. Join the recurring WFH Meet in this Chrome profile.";
   } catch (error) {
-    status.textContent = error.message === "Failed to fetch" ? "Check your Tailscale connection and try again." : "Could not connect. Check that you copied the full, unexpired code from Daymark.";
+    status.textContent = error.message === "Failed to fetch" ? "Check that the HTTPS pilot receiver is online and try again." : "Could not connect. Check that you copied the full, unexpired code from Daymark.";
   }
 };
 document.getElementById("clear").onclick = async () => {

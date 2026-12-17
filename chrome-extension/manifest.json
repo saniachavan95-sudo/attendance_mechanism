@@ -1,13 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Daymark Camera Monitor - Remote team",
+  "name": "Daymark Camera Monitor - HTTPS Pilot",
   "version": "1.4.0",
   "description": "Send paired WFH Meet camera state through the private Daymark receiver.",
   "permissions": [
     "storage"
   ],
   "host_permissions": [
-    "https://reebootz.taile41167.ts.net/*"
+    "https://brussels-scripts-hopkins-uni.trycloudflare.com/*"
   ],
   "background": {
     "service_worker": "background.js"

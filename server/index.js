@@ -1,3 +1,4 @@
+import { pilotReceiverRequest, addPilotCameraTotals } from "./camera-receiver-pilot.js";
 import { applyWfhWorkbookSync, previewWfhWorkbookSync } from "../src/wfh-sync.js";
 import { applyWorkbookPaidLeaveBalances } from "../src/workbook-paid-leave.js";
 import { Readable } from "node:stream";
@@ -671,13 +672,16 @@ app.post("/api/hr/wfh/camera-team/issue", requireAuthentication, requireRole("hr
     const employee = mappings.find((item) => item.personId === req.body?.personId
       && item.mappingStatus === "ACTIVE" && item.wfhTrackingEnabled);
     if (!employee) return res.status(400).json({ error: "Choose an active WFH employee." });
-    return res.set("Cache-Control", "no-store").json(await issueCameraCode(employee.personId, setup.meetingCode));
+    return res.set("Cache-Control", "no-store").json(process.env.DAYMARK_PILOT_KEY ? await pilotReceiverRequest("/admin/invite", {
+      personId: employee.personId, meetingCode: setup.meetingCode,
+    }) : await issueCameraCode(employee.personId, setup.meetingCode));
   }),
 );
 
 app.post("/api/hr/wfh/camera-team/revoke", requireAuthentication, requireRole("hr"), requireCsrfToken,
   asyncRoute(async (req, res) => {
     if (typeof req.body?.personId !== "string") return res.status(400).json({ error: "Choose an employee." });
+    if (process.env.DAYMARK_PILOT_KEY) await pilotReceiverRequest("/admin/revoke", { personId: req.body.personId });
     await revokeCamera(req.body.personId);
     return res.json({ revoked: true });
   }),
@@ -1109,7 +1113,7 @@ app.post(
         record.source !== "MOCK_SIMULATED"
       ).map((record) => record.personId + ":" + record.attendanceDate));
       const emails = await readRegisteredMeetEmails();
-      const rows = (await cameraOffTotalsForMeetRows(preview.rows)).map((row, index) => ({
+      const rows = (await addPilotCameraTotals(await cameraOffTotalsForMeetRows(preview.rows))).map((row, index) => ({
         ...row,
         approvalId: index + 1,
         registeredEmail: emails.get(row.personId) ?? null,
