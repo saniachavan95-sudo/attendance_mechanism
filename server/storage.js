@@ -1,5 +1,5 @@
 import { reviewedFile } from "./owner-approval.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -358,7 +358,7 @@ function validateStoredAttendance(value) {
       "cameraOffDurationSeconds", "cameraOffIntervalRefs", "monitoringCoverageStatus",
       "createdAt", "updatedAt",
     ],
-    ["remarks", "auditHistory", "meetSessions"],
+    ["remarks", "auditHistory", "meetSessions", "meetParticipantName"],
     "The stored WFH attendance record",
   );
   const fields = validateAttendanceInput({
@@ -385,6 +385,9 @@ function validateStoredAttendance(value) {
   return {
     id: validatedUuid(value.id, "The WFH attendance record ID"),
     ...fields,
+    ...(value.meetParticipantName !== undefined && {
+      meetParticipantName: validatedText(value.meetParticipantName, "The Meet participant name", 2000),
+    }),
     auditHistory,
     createdAt: validatedUtcTimestamp(value.createdAt, "The record creation timestamp"),
     updatedAt: validatedUtcTimestamp(value.updatedAt, "The record update timestamp"),
@@ -660,6 +663,10 @@ export async function createWfhAttendance(record) {
   });
 }
 
+export function meetAttendancePersonId(row) {
+  return row.personId ?? "meet:" + createHash("sha256").update(row.googleUser).digest("hex");
+}
+
 export async function saveApprovedMeetAttendance(approvedRows) {
   await ensureStorage();
   return serializeWfhWrite(async () => {
@@ -676,21 +683,24 @@ export async function saveApprovedMeetAttendance(approvedRows) {
     const now = new Date().toISOString();
     const retired = new Set(await readRetiredEmployeeIds());
     for (const row of approvedRows) {
-      const key = row.personId + ":" + row.attendanceDate;
+      const personId = meetAttendancePersonId(row);
+      const key = personId + ":" + row.attendanceDate;
       const mapping = mappings.find((item) => !retired.has(row.personId) && item.personId === row.personId &&
         item.externalIdentityRef === row.googleUser && item.mappingStatus === "ACTIVE" && item.wfhTrackingEnabled);
-      if (!mapping || existing.has(key) || !row.checkInAt || !row.checkOutAt) {
+      const mappingChanged = Boolean(row.personId && !mapping);
+      if (mappingChanged || existing.has(key) || !row.checkInAt || !row.checkOutAt) {
         skipped.push({
-          personId: row.personId,
+          personId,
           attendanceDate: row.attendanceDate,
-          reason: !mapping ? "Employee mapping changed" : existing.has(key)
+          reason: mappingChanged ? "Employee mapping changed" : existing.has(key)
             ? "Attendance already exists" : "A Meet session is still open",
         });
         continue;
       }
       const record = validateStoredAttendance({
         id: randomUUID(),
-        personId: row.personId,
+        personId,
+        ...(!row.personId && { meetParticipantName: (row.meetDisplayName || "Name unavailable").slice(0, 2000) }),
         attendanceDate: row.attendanceDate,
         checkInAt: row.checkInAt,
         checkOutAt: row.checkOutAt,

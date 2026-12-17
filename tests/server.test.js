@@ -719,7 +719,10 @@ test("enforces HR/admin access and stores downloadable workbooks", async (t) => 
   assert.equal(reviewResponse.status, 200);
   const review = await reviewResponse.json();
   assert.equal(review.rows[0].personId, "P-WFH-API");
-  assert.equal(review.rows.length, 1);
+  assert.equal(review.rows.length, 2);
+  const unmatched = review.rows.find((row) => row.personId === null);
+  assert.equal(unmatched.blockedReason, null);
+  assert.ok(unmatched.checkInAt);
   assert.deepEqual(JSON.parse(await readFile(attendancePath, "utf8")), legacyAttendance);
   const approval = { previewId: review.previewId, personIds: ["P-WFH-API"] };
   assert.equal((await postMeet("meet-approve", { ...approval, checkInAt: "untrusted" })).status, 400);
@@ -738,6 +741,11 @@ test("enforces HR/admin access and stores downloadable workbooks", async (t) => 
   assert.deepEqual(meetRecord.meetSessions, review.rows[0].sessions);
   assert.deepEqual(JSON.parse(await readFile(notificationsPath, "utf8")), savedNotifications);
 
+  const savedUnmatched = await postMeet("meet-approve", { previewId: review.previewId, rowIds: [unmatched.approvalId] });
+  assert.equal(savedUnmatched.status, 200);
+  assert.equal((await savedUnmatched.json()).saved[0].personId, unmatched.savePersonId);
+  const repeatedUnmatched = await postMeet("meet-approve", { previewId: review.previewId, rowIds: [unmatched.approvalId] });
+  assert.equal((await repeatedUnmatched.json()).skipped[0].reason, "Attendance already exists");
   const monthlyResponse = await postMeet("meet-preview", { fromDate: "2026-01-12", toDate: "2026-01-31", sample: false });
   assert.equal(monthlyResponse.status, 200);
   const monthly = await monthlyResponse.json();
@@ -748,9 +756,14 @@ test("enforces HR/admin access and stores downloadable workbooks", async (t) => 
   assert.equal((await postMeet("meet-approve", { previewId: monthly.previewId, rowIds: [mapped[0].approvalId] })).status, 400);
   const monthApproval = await postMeet("meet-approve", { previewId: monthly.previewId, allEligible: true });
   assert.equal(monthApproval.status, 200);
-  assert.deepEqual(await monthApproval.json(), { saved: [{ personId: "P-WFH-API", attendanceDate: "2026-01-31" }], skipped: [] });
+  const monthlySaved = await monthApproval.json();
+  assert.deepEqual(monthlySaved.skipped, []);
+  assert.equal(monthlySaved.saved.length, 2);
+  assert.ok(monthlySaved.saved.some((row) => row.personId === "P-WFH-API" && row.attendanceDate === "2026-01-31"));
+  assert.ok(monthlySaved.saved.some((row) => row.personId.startsWith("meet:") && row.attendanceDate === "2026-01-31"));
   const savedMonth = JSON.parse(await readFile(attendancePath, "utf8"));
-  assert.equal(savedMonth.filter((record) => record.source === "GOOGLE_MEET").length, 2);
+  assert.equal(savedMonth.filter((record) => record.source === "GOOGLE_MEET").length, 4);
+  assert.equal(savedMonth.find((record) => record.personId === unmatched.savePersonId).meetParticipantName, unmatched.meetDisplayName);
 
   const deleteAttendanceUrl = baseUrl + "/api/hr/wfh/attendance/" + meetRecord.id;
   assert.equal((await fetch(deleteAttendanceUrl, { method: "DELETE" })).status, 401);

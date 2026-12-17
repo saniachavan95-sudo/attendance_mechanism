@@ -55,6 +55,7 @@ import {
   replaceDetailedWorkbook,
   saveWorkbook,
   saveApprovedMeetAttendance,
+  meetAttendancePersonId,
   saveMeetSetup,
   updateEmployeeMapping,
   updateMeetAuthorization,
@@ -1049,7 +1050,7 @@ app.get("/api/hr/wfh/meet-archive", requireAuthentication, requireRole("hr"), as
   const employees = new Map(mappings.map((mapping) => [mapping.personId, mapping.employeeName]));
   const rows = attendance.filter((record) => record.source === "GOOGLE_MEET" &&
     record.attendanceDate.startsWith(month + "-")).map((record) => ({
-    personId: record.personId, employeeName: employees.get(record.personId) ?? "Employee",
+    personId: record.personId, employeeName: employees.get(record.personId) ?? record.meetParticipantName ?? "Employee",
     attendanceDate: record.attendanceDate,
     sessions: record.meetSessions?.length ? record.meetSessions :
       [{ checkInAt: record.checkInAt, checkOutAt: record.checkOutAt }],
@@ -1099,6 +1100,7 @@ app.post(
         meetingCode,
         accessToken,
         sample: req.body.sample,
+        includeUnmatched: true,
         linkAccounts: !req.body.sample && meetingCode === savedSetup?.meetingCode ? linkMeetAccountsByName : undefined,
       });
       if (req.body.sample) return res.json(preview);
@@ -1111,7 +1113,8 @@ app.post(
         ...row,
         approvalId: index + 1,
         registeredEmail: emails.get(row.personId) ?? null,
-        blockedReason: !row.personId ? "Unmapped employee" : existing.has(row.personId + ":" + row.attendanceDate)
+        savePersonId: meetAttendancePersonId(row),
+        blockedReason: existing.has(meetAttendancePersonId(row) + ":" + row.attendanceDate)
           ? "Attendance already exists" : !row.checkOutAt ? "A Meet session is still open"
           : row.sessions.length > 1000 ? "Too many sessions to save" : null,
       }));

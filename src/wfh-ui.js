@@ -49,7 +49,7 @@ async function loadSavedMeetArchive(month) {
     .filter((record) => record.source === "GOOGLE_MEET" && record.attendanceDate.startsWith(month + "-"))
     .map((record) => ({
       personId: record.personId,
-      employeeName: names.get(record.personId) ?? "Employee",
+      employeeName: names.get(record.personId) ?? record.meetParticipantName ?? "Employee",
       attendanceDate: record.attendanceDate,
       sessions: record.meetSessions?.length ? record.meetSessions :
         [{ checkInAt: record.checkInAt, checkOutAt: record.checkOutAt }],
@@ -429,7 +429,7 @@ function renderSavedWfhRecords() {
     const seconds = fromMeet ? dailyMeetSeconds(record.meetSessions?.length ? record.meetSessions : [record], record.attendanceDate) : null;
     row.append(
       makeCell(formatMeetDate(record.attendanceDate)),
-      makeCell(employee ? employee + " (" + record.personId + ")" : record.personId),
+      makeCell(employee ? employee + " (" + record.personId + ")" : record.meetParticipantName ?? record.personId),
       makeCell(formatMeetClock(record.checkInAt)),
       makeCell(formatMeetClock(record.checkOutAt)),
       makeCell(seconds === null ? "—" : durationLabel(seconds)),
@@ -788,7 +788,7 @@ function initializeHandlers() {
         row.dataset.employeeFilter = entry.personId ? "employee:" + entry.personId : "unmapped";
         if (entry.personId) employeesInPreview.set(row.dataset.employeeFilter, employeeLabel);
         const status = makeCell(entry.blockedReason ?? "Ready to save");
-        if (!entry.blockedReason) eligibleRows.set(entry.personId + ":" + entry.attendanceDate, status);
+        if (!entry.blockedReason) eligibleRows.set((entry.savePersonId ?? entry.personId) + ":" + entry.attendanceDate, status);
         const statusLabel = document.createElement("span");
         statusLabel.textContent = entry.checkOutAt ? "Left" : entry.attendanceDate === today ? "In Meet" : "Leave not reported";
         if (entry.checkOutAt) statusLabel.className = "wfh-meet-status wfh-meet-status-left";
@@ -796,7 +796,6 @@ function initializeHandlers() {
         const meetStatus = document.createElement("td");
         meetStatus.append(statusLabel);
         row.append(
-          makeCell(employeeLabel),
           makeCell(entry.meetDisplayName || "Name unavailable"),
           makeCell(formatMeetDate(entry.attendanceDate)),
           makeCell(formatMeetClock(entry.checkInAt)),

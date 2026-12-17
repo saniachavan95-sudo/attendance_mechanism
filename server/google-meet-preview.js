@@ -67,7 +67,7 @@ export function normalizedMeetName(value) {
   return typeof value === "string" ? value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase() : "";
 }
 
-function previewRows(sessions, period, timeZone, mappings, namedEmployeesOnly = false) {
+function previewRows(sessions, period, timeZone, mappings, namedEmployeesOnly = false, includeUnmatched = false) {
   const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
   const byUser = Map.groupBy(sessions, (session) => session.user);
   const rows = [...byUser.entries()].flatMap(([user, entries]) => {
@@ -75,26 +75,33 @@ function previewRows(sessions, period, timeZone, mappings, namedEmployeesOnly = 
       item.mappingStatus === "ACTIVE" && item.wfhTrackingEnabled);
     const mapping = matches.length === 1 ? matches[0] : null;
     const employeeName = normalizedMeetName(mapping?.employeeName);
-    const visibleEntries = namedEmployeesOnly
+    const matchedEntries = namedEmployeesOnly
       ? entries.filter((entry) => employeeName && normalizedMeetName(entry.displayName) === employeeName)
       : entries;
-    const byDate = Map.groupBy(visibleEntries, ({ checkInAt }) => dayFormat.format(new Date(checkInAt)));
-    return [...byDate.entries()].flatMap(([attendanceDate, dailyEntries]) => {
-      if (attendanceDate < period.firstDate || attendanceDate >= period.endDate) return [];
-      const times = dailyEntries.map(({ checkInAt, checkOutAt }) => ({ checkInAt, checkOutAt }))
-        .sort((a, b) => a.checkInAt.localeCompare(b.checkInAt));
-      const [day] = consolidateAttendanceSessions(times, timeZone);
-      return [{
-        googleUser: user,
-        meetDisplayName: [...new Set(dailyEntries.map((entry) => entry.displayName).filter(Boolean))].join(" / ") || null,
-        employeeName: mapping?.employeeName ?? null,
-        personId: mapping?.personId ?? null,
-        attendanceDate,
-        checkInAt: day.checkInAt,
-        checkOutAt: times.some((session) => session.checkOutAt === null) ? null : day.checkOutAt,
-        sessionCount: day.sessionCount,
-        sessions: times,
-      }];
+    const groups = [{ mapping, entries: matchedEntries }];
+    if (namedEmployeesOnly && includeUnmatched) {
+      const matched = new Set(matchedEntries);
+      groups.push({ mapping: null, entries: entries.filter((entry) => !matched.has(entry)) });
+    }
+    return groups.flatMap(({ mapping, entries: visibleEntries }) => {
+      const byDate = Map.groupBy(visibleEntries, ({ checkInAt }) => dayFormat.format(new Date(checkInAt)));
+      return [...byDate.entries()].flatMap(([attendanceDate, dailyEntries]) => {
+        if (attendanceDate < period.firstDate || attendanceDate >= period.endDate) return [];
+        const times = dailyEntries.map(({ checkInAt, checkOutAt }) => ({ checkInAt, checkOutAt }))
+          .sort((a, b) => a.checkInAt.localeCompare(b.checkInAt));
+        const [day] = consolidateAttendanceSessions(times, timeZone);
+        return [{
+          googleUser: user,
+          meetDisplayName: [...new Set(dailyEntries.map((entry) => entry.displayName).filter(Boolean))].join(" / ") || null,
+          employeeName: mapping?.employeeName ?? null,
+          personId: mapping?.personId ?? null,
+          attendanceDate,
+          checkInAt: day.checkInAt,
+          checkOutAt: times.some((session) => session.checkOutAt === null) ? null : day.checkOutAt,
+          sessionCount: day.sessionCount,
+          sessions: times,
+        }];
+      });
     });
   });
   return rows.sort((a, b) => a.attendanceDate.localeCompare(b.attendanceDate));
@@ -110,7 +117,7 @@ async function collectInBatches(items, collect) {
 }
 
 export async function previewGoogleMeetAttendance({
-  date, month, fromDate, toDate, timeZone, mappings, meetingCode, accessToken, sample = false, fetcher = fetch, linkAccounts,
+  date, month, fromDate, toDate, timeZone, mappings, meetingCode, accessToken, sample = false, fetcher = fetch, linkAccounts, includeUnmatched = false,
 }) {
   const period = previewPeriod(date, month, fromDate, toDate);
   if (sample) {
@@ -150,7 +157,7 @@ export async function previewGoogleMeetAttendance({
     }
     const records = await list(conference.name + "/participants", "participants", accessToken, signal, fetcher);
     return records.filter((participant) => {
-      const valid = Boolean(participant.signedinUser?.user &&
+      const valid = Boolean((participant.signedinUser?.user || includeUnmatched) &&
         participant.name?.startsWith(conference.name + "/participants/") &&
         /^conferenceRecords\/[\w-]+\/participants\/[\w-]+$/.test(participant.name));
       if (!valid) skippedParticipants += 1;
@@ -160,9 +167,9 @@ export async function previewGoogleMeetAttendance({
   const sessions = await collectInBatches(participants, async (participant) => {
     const entries = await list(participant.name + "/participantSessions", "participantSessions",
       accessToken, signal, fetcher, 'start_time >= "' + from + '" AND start_time < "' + until + '"');
-    const { user, displayName } = participant.signedinUser;
+    const { user, displayName } = participant.signedinUser ?? participant.anonymousUser ?? participant.phoneUser ?? {};
     return entries.map((session) => ({
-      user,
+      user: user ?? participant.name,
       displayName: typeof displayName === "string" ? displayName.trim() : null,
       checkInAt: timestamp(session.startTime),
       checkOutAt: session.endTime ? timestamp(session.endTime) : null,
@@ -170,16 +177,16 @@ export async function previewGoogleMeetAttendance({
   });
   if (linkAccounts) {
     const localDate = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
-    const observations = sessions.filter(({ checkInAt }) => {
+    const observations = sessions.filter(({ user, checkInAt }) => {
       const day = localDate.format(new Date(checkInAt));
-      return day >= period.firstDate && day < period.endDate;
+      return user.startsWith("users/") && day >= period.firstDate && day < period.endDate;
     }).map(({ user, displayName, checkInAt }) => ({ user, displayName, checkInAt }));
     const linked = await linkAccounts(observations);
     return {
-      rows: previewRows(sessions, period, timeZone, linked.mappings, true),
+      rows: previewRows(sessions, period, timeZone, linked.mappings, true, includeUnmatched),
       skippedParticipants,
       autoLinkedEmployees: linked.linkedCount,
     };
   }
-  return { rows: previewRows(sessions, period, timeZone, mappings, true), skippedParticipants };
+  return { rows: previewRows(sessions, period, timeZone, mappings, true, includeUnmatched), skippedParticipants };
 }

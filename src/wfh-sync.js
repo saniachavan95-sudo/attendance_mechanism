@@ -125,6 +125,7 @@ export function previewWfhWorkbookSync(workbook, records, {
   const recordsForMonth = records.filter((record) =>
     record.status === "WFH" &&
     record.source !== "MOCK_SIMULATED" &&
+    record.meetParticipantName === undefined &&
     record.attendanceDate.startsWith(reportMonth) &&
     (!selectedPersonIds || selectedPersonIds.has(record.personId)),
   );
