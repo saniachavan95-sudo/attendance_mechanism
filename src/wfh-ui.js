@@ -170,7 +170,8 @@ function confirmRosterRemoval(mapping) {
   });
 }
 
-let rosterView = "chart";
+const defaultRosterView = "table";
+let rosterView = defaultRosterView;
 
 function renderRosterView() {
   const hasEmployees = Boolean(state?.mappings.length) && Boolean(csrfToken);
@@ -384,7 +385,7 @@ function renderMappings() {
       makeCell(mapping.externalIdentityRef),
       makeCell(mapping.externalIdentityRef ? "Linked" : "Unlinked"),
       makeCell(cameraStatus),
-      makeCell(mapping.cameraReceiverLogin),
+      makeCell(mapping.registeredEmail || "—"),
       action,
 
     );
@@ -983,7 +984,7 @@ export function resetWfhInterface() {
   byId("wfh-saved-records-rows").replaceChildren();
   byId("wfh-saved-records-table").hidden = true;
   byId("wfh-saved-records-status").textContent = "";
-  rosterView = "chart";
+  rosterView = defaultRosterView;
   byId("hr-attendance-chart-rows").replaceChildren();
   byId("hr-attendance-month").value = "";
   byId("hr-attendance-card-grid").replaceChildren();

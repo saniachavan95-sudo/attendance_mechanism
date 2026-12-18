@@ -429,7 +429,7 @@ function validateStoredMapping(value) {
     [
       "personId", "employeeName", "externalIdentityRef", "wfhTrackingEnabled", "createdAt", "updatedAt",
     ],
-    ["department", "mappingStatus", "joiningDate", "employeeType"],
+    ["department", "mappingStatus", "joiningDate", "employeeType", "verifiedMeetDisplayName"],
     "The stored employee mapping",
   );
   const fields = validateMappingInput({
@@ -450,6 +450,9 @@ function validateStoredMapping(value) {
   }
   return {
     ...fields,
+    ...(fields.externalIdentityRef && value.verifiedMeetDisplayName && {
+      verifiedMeetDisplayName: validatedText(value.verifiedMeetDisplayName, "The confirmed Meet display name", 160),
+    }),
     createdAt: validatedUtcTimestamp(value.createdAt, "The mapping creation timestamp"),
     updatedAt: validatedUtcTimestamp(value.updatedAt, "The mapping update timestamp"),
   };
@@ -954,6 +957,7 @@ export async function resetMeetRosterLinks() {
     await writeJsonAtomically(paths.meetLinkReset, { resetAt });
     for (const row of linked) {
       row.externalIdentityRef = null;
+      delete row.verifiedMeetDisplayName;
       row.updatedAt = resetAt;
     }
     if (linked.length) await writeJsonAtomically(paths.employeeMappings, mappings);
@@ -1047,7 +1051,7 @@ export async function updateEmployeeMapping(personId, changes) {
   assertKeys(
     changes,
     [],
-    ["employeeName", "externalIdentityRef", "department", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType"],
+    ["employeeName", "externalIdentityRef", "department", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType", "verifiedMeetDisplayName"],
     "The employee mapping update",
   );
   await ensureStorage();
@@ -1073,6 +1077,9 @@ export async function updateEmployeeMapping(personId, changes) {
           : current.wfhTrackingEnabled,
         mappingStatus: Object.hasOwn(changes, "mappingStatus") ? changes.mappingStatus : current.mappingStatus,
       }),
+      verifiedMeetDisplayName: changes.verifiedMeetDisplayName ??
+        (Object.hasOwn(changes, "externalIdentityRef") && changes.externalIdentityRef !== current.externalIdentityRef
+          ? undefined : current.verifiedMeetDisplayName),
       updatedAt: new Date().toISOString(),
     });
     if (records.some((item, itemIndex) =>

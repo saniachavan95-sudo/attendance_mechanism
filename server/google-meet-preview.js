@@ -74,9 +74,9 @@ function previewRows(sessions, period, timeZone, mappings, namedEmployeesOnly = 
     const matches = mappings.filter((item) => item.externalIdentityRef === user &&
       item.mappingStatus === "ACTIVE" && item.wfhTrackingEnabled);
     const mapping = matches.length === 1 ? matches[0] : null;
-    const employeeName = normalizedMeetName(mapping?.employeeName);
+    const employeeNames = new Set([mapping?.employeeName, mapping?.verifiedMeetDisplayName].map(normalizedMeetName).filter(Boolean));
     const matchedEntries = namedEmployeesOnly
-      ? entries.filter((entry) => employeeName && normalizedMeetName(entry.displayName) === employeeName)
+      ? entries.filter((entry) => employeeNames.has(normalizedMeetName(entry.displayName)))
       : entries;
     const groups = [{ mapping, entries: matchedEntries }];
     if (namedEmployeesOnly && includeUnmatched) {

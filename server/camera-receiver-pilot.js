@@ -1,3 +1,26 @@
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+
+export async function addPilotCameraStatus(legacy, now = Date.now()) {
+  const keyFile = process.env.DAYMARK_PILOT_KEY_FILE;
+  if (!process.env.DAYMARK_PILOT_KEY || !keyFile) return legacy;
+  const data = await readFile(join(dirname(keyFile), "camera.json"), "utf8").catch((error) => {
+    if (error.code === "ENOENT") return "[]";
+    throw error;
+  });
+  const statusByPerson = new Map(legacy.map((entry) => [entry.personId, entry]));
+  for (const { personId, tokenHash, invite, last } of JSON.parse(data)) {
+    if (!tokenHash && !(invite?.expiresAt > now)) continue;
+    statusByPerson.set(personId, {
+      personId,
+      enrolled: Boolean(tokenHash),
+      connected: Boolean(tokenHash && last && now - last.at >= 0 &&
+        now - last.at <= 15_000 && last.state !== "DISCONNECTED"),
+    });
+  }
+  return [...statusByPerson.values()];
+}
+
 export async function pilotReceiverRequest(path, body) {
   const response = await fetch("http://127.0.0.1:10000" + path, {
     method: body ? "POST" : "GET",

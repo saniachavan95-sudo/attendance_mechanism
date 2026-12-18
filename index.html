@@ -179,11 +179,11 @@
 
                 <div id="hr-attendance-view-controls" class="attendance-view-controls" hidden>
                   <div class="attendance-view-buttons" role="group" aria-label="Employee roster view">
-                    <button id="hr-attendance-chart-view" class="secondary-button" type="button" aria-controls="hr-attendance-chart" aria-pressed="true">Graph</button>
+                    <button id="hr-attendance-table-view" class="secondary-button" type="button" aria-controls="hr-overview-roster-table" aria-pressed="true">Roster table</button>
                     <button id="hr-attendance-card-view" class="secondary-button" type="button" aria-controls="hr-attendance-cards" aria-pressed="false">Calendars</button>
-                    <button id="hr-attendance-table-view" class="secondary-button" type="button" aria-controls="hr-overview-roster-table" aria-pressed="false">Roster table</button>
+                    <button id="hr-attendance-chart-view" class="secondary-button" type="button" aria-controls="hr-attendance-chart" aria-pressed="false">Graph</button>
                   </div>
-                  <label id="hr-attendance-month-label" for="hr-attendance-month">Month <input id="hr-attendance-month" type="month"></label>
+                  <label id="hr-attendance-month-label" for="hr-attendance-month" hidden>Month <input id="hr-attendance-month" type="month"></label>
                 </div>
                 <section id="hr-attendance-chart" aria-labelledby="hr-attendance-chart-title" hidden>
                   <h3 id="hr-attendance-chart-title">Saved WFH days by employee</h3>
@@ -198,7 +198,7 @@
                 <p id="hr-overview-roster-empty" class="wfh-help" hidden>No employees in the roster.</p>
                 <div id="hr-overview-roster-table" class="table-wrap" tabindex="0" role="region" aria-labelledby="hr-overview-roster-title" hidden>
                   <table class="workbooks-table">
-                    <thead><tr><th scope="col">No.</th><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Joining date</th><th scope="col">Employee type</th><th scope="col">Probation end</th><th scope="col">Google user ID</th><th scope="col">Google Meet</th><th scope="col">Camera monitoring</th><th scope="col">Tailscale login</th><th scope="col">Actions</th></tr></thead>
+                    <thead><tr><th scope="col">No.</th><th scope="col">Person ID</th><th scope="col">Employee name</th><th scope="col">Joining date</th><th scope="col">Employee type</th><th scope="col">Probation end</th><th scope="col">Google user ID</th><th scope="col">Google Meet</th><th scope="col">Camera monitoring</th><th scope="col">Registered work email</th><th scope="col">Actions</th></tr></thead>
                     <tbody id="hr-overview-roster-rows"></tbody>
                   </table>
                 </div>

@@ -244,7 +244,7 @@ async function showDashboard(session) {
   elements.topbarNote.hidden = true;
   elements.roleBadge.textContent = `${session.user.role.toUpperCase()} · ${session.user.username}`;
   clearInterval(sharedRefreshTimer);
-  ownerSyncPanel.hidden = session.user.role !== "owner";
+  ownerSyncPanel.hidden = session.user.role !== "owner" || session.hostedPortal;
   ownerReview.setEnabled(session.user.role === "owner" && !session.viewerMode);
   pairingPanel.hidden = true;
   if (session.viewerMode) {
@@ -315,7 +315,12 @@ function renderWorkbooks(records) {
     downloadLink.href = `/api/workbooks/${encodeURIComponent(record.id)}/download`;
     downloadLink.textContent = "Download";
     downloadCell.className = "hr-report-actions";
-    downloadCell.append(createWorkbookInfographicButton(record, true), downloadLink);
+    const previewButton = document.createElement("button");
+    previewButton.type = "button";
+    previewButton.className = "secondary-button";
+    previewButton.textContent = "Preview";
+    previewButton.addEventListener("click", () => previewWorkbook(record, previewButton, { admin: true }));
+    downloadCell.append(previewButton, createWorkbookInfographicButton(record, true), downloadLink);
     row.append(downloadCell);
     elements.workbooksBody.append(row);
   }
@@ -348,7 +353,7 @@ function renderHrWorkbooks(records) {
     previewButton.type = "button";
     previewButton.textContent = "Preview";
     previewButton.setAttribute("aria-label", `Preview ${record.filename}`);
-    previewButton.addEventListener("click", () => previewHrWorkbook(record, previewButton));
+    previewButton.addEventListener("click", () => previewWorkbook(record, previewButton));
     actionCell.append(previewButton);
 
     if (isSimplified) {
@@ -588,7 +593,7 @@ async function loadHrWorkbook(id, admin = false) {
   return workbook;
 }
 
-async function previewHrWorkbook({ id, filename, kind, reportMonth }, button) {
+async function previewWorkbook({ id, filename, kind, reportMonth }, button, { admin = false } = {}) {
   button.disabled = true;
   activeEmployeePreview = null;
   elements.saveWorkbookEdit.hidden = true;
@@ -599,9 +604,9 @@ async function previewHrWorkbook({ id, filename, kind, reportMonth }, button) {
   elements.workbookPreviewContent.replaceChildren();
   elements.workbookPreviewDialog.showModal();
   try {
-    const workbook = await loadHrWorkbook(id);
-    if (kind === "detailed") await updatePaidLeaveBalances(workbook, reportMonth);
-    renderWorkbookPreview(workbook, { simplified: kind === "simplified" });
+    const workbook = await loadHrWorkbook(id, admin);
+    if (!admin && kind === "detailed") await updatePaidLeaveBalances(workbook, reportMonth);
+    renderWorkbookPreview(workbook, { simplified: admin || kind === "simplified" });
   } catch (error) {
     elements.workbookPreviewStatus.classList.add("message-error");
     elements.workbookPreviewStatus.textContent =
@@ -1008,20 +1013,24 @@ function renderEmployeeEditForm(container, employee, workbook) {
     weekdayCell.textContent = day.weekday || "—";
     row.append(dateCell, weekdayCell);
     const location = employee.cellLocations.daily[index];
-    appendEmployeeAttendanceInput(
-      row,
-      workbook,
-      day.checkIn,
-      { row: location.checkInRow, column: location.column },
-      `${day.date} check-in`,
-    );
-    appendEmployeeAttendanceInput(
-      row,
-      workbook,
-      day.checkOut,
-      { row: location.checkOutRow, column: location.column },
-      `${day.date} check-out`,
-    );
+    if (canManage) {
+      appendEmployeeAttendanceInput(
+        row,
+        workbook,
+        day.checkIn,
+        { row: location.checkInRow, column: location.column },
+        `${day.date} check-in`,
+      );
+      appendEmployeeAttendanceInput(
+        row,
+        workbook,
+        day.checkOut,
+        { row: location.checkOutRow, column: location.column },
+        `${day.date} check-out`,
+      );
+    } else {
+      row.append(createTableCell(displayPreviewValue(day.checkIn)), createTableCell(displayPreviewValue(day.checkOut)));
+    }
     const statusInput = appendEmployeeStatusSelect(
       row,
       workbook,
@@ -1068,7 +1077,7 @@ function renderActiveEmployeePreview() {
   }
 }
 
-async function previewHrEmployees({ id, filename, reportMonth }, button) {
+async function previewHrEmployees({ id, filename, reportMonth, updatedAt }, button) {
   button.disabled = true;
   activeEmployeePreview = null;
   elements.saveWorkbookEdit.hidden = true;
@@ -1124,10 +1133,11 @@ async function previewHrEmployees({ id, filename, reportMonth }, button) {
     body.className = "employee-preview-body";
     elements.workbookPreviewContent.replaceChildren(toolbar);
     toolbar.append(employeeLabel, formatToggle);
-    if (canManage) toolbar.append(editButton);
+    toolbar.append(editButton);
     elements.workbookPreviewContent.append(body);
     activeEmployeePreview = {
       id,
+      updatedAt,
       reportMonth,
       probationEnds,
       filename,
@@ -1227,6 +1237,7 @@ async function saveWorkbookEdits() {
   try {
     const { workbook, id: workbookId } = activeEmployeePreview;
     const cells = elements.workbookPreviewContent.querySelectorAll("[data-row][data-column]");
+    const changes = [];
     for (const cell of cells) {
       const text = cell instanceof HTMLInputElement || cell instanceof HTMLSelectElement
         ? cell.value
@@ -1234,6 +1245,10 @@ async function saveWorkbookEdits() {
       if (text === cell.dataset.originalText) continue;
       const row = Number(cell.dataset.row);
       const column = Number(cell.dataset.column);
+      if (!canManage) {
+        changes.push({ row, column, text });
+        continue;
+      }
       const workbookCell = workbook.worksheets[0].getCell(row, column);
       const editedValue = editedCellValue(workbookCell.value, text, workbookCell.address, workbookCell.numFmt);
       workbookCell.value = editedValue;
@@ -1245,19 +1260,27 @@ async function saveWorkbookEdits() {
         mirrorCell.value = editedCellValue(mirrorCell.value, text, mirrorCell.address, mirrorCell.numFmt);
       }
     }
-    recalculateWorkingDayTotals(workbook);
-    await updatePaidLeaveBalances(workbook, activeEmployeePreview.reportMonth, { validate: true });
-    const buffer = await workbook.xlsx.writeBuffer();
-    await requestJson(`/api/hr/workbooks/${encodeURIComponent(workbookId)}`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "X-CSRF-Token": csrfToken,
-      },
-      body: new Blob([buffer], {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      }),
-    });
+    if (canManage) {
+      recalculateWorkingDayTotals(workbook);
+      await updatePaidLeaveBalances(workbook, activeEmployeePreview.reportMonth, { validate: true });
+      const buffer = await workbook.xlsx.writeBuffer();
+      await requestJson(`/api/hr/workbooks/${encodeURIComponent(workbookId)}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: new Blob([buffer], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }),
+      });
+    } else {
+      await requestJson(`/api/hr/workbooks/${encodeURIComponent(workbookId)}/employee-edits`, postOptionsForMain({
+        personId: activeEmployeePreview.employees[activeEmployeePreview.index].personId,
+        updatedAt: activeEmployeePreview.updatedAt ?? null,
+        changes,
+      }));
+    }
     const title = elements.workbookPreviewTitle.textContent;
     activeEmployeePreview = null;
     elements.workbookPreviewDialog.close();

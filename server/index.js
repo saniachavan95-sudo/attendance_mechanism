@@ -1,4 +1,6 @@
-import { pilotReceiverRequest, addPilotCameraTotals } from "./camera-receiver-pilot.js";
+import { extractDetailedReportEmployees } from "../src/reports.js";
+import { recalculateWorkingDayTotals } from "../src/attendance.js";
+import { pilotReceiverRequest, addPilotCameraTotals, addPilotCameraStatus } from "./camera-receiver-pilot.js";
 import { applyWfhWorkbookSync, previewWfhWorkbookSync } from "../src/wfh-sync.js";
 import { applyWorkbookPaidLeaveBalances } from "../src/workbook-paid-leave.js";
 import { Readable } from "node:stream";
@@ -6,7 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { createApprovalReview } from "./owner-approval.js";
 import { createViewerPairing } from "./viewer-sync.js";
 import dotenv from "dotenv";
-import { probationEndFromJoiningDate } from "../src/paid-leaves.js";
+import { APPROVED_HALF_DAY, probationEndFromJoiningDate } from "../src/paid-leaves.js";
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -86,6 +88,7 @@ const viewerPairing = createViewerPairing(dataDirectory);
 const ownerApproval = createApprovalReview(dataDirectory);
 const port = Number(process.env.PORT || 3001);
 const production = process.env.NODE_ENV === "production";
+const hostedPortal = production && process.env.DAYMARK_HOSTED === "1" && !viewerMode;
 const host = process.env.HOST || (production ? "0.0.0.0" : "127.0.0.1");
 const secureCookies = production && process.env.COOKIE_SECURE !== "false";
 const sessionCookieName = "daymark_session";
@@ -187,6 +190,7 @@ function setSessionCookie(res, token) {
 function sessionResponse(session) {
   return {
     authenticated: true,
+    hostedPortal,
     viewerMode,
     canManage: session.role === "owner" || (session.role === "hr" && !ownerConfigured && !viewerMode),
     csrfToken: session.csrfToken,
@@ -295,7 +299,7 @@ function pairedRequestRole(method, pathname) {
       /^\/api\/workbooks\/[a-f0-9-]+\/download$/i.test(pathname))) return "admin";
   if ((method === "GET" && (hrReadPaths.has(pathname) || /^\/api\/hr\/workbooks\/[a-f0-9-]+\/preview$/i.test(pathname))) ||
       (method === "POST" && (["/api/workbooks", "/api/hr/wfh/meet-preview", "/api/hr/wfh/meet-approve"].includes(pathname) ||
-        /^\/api\/hr\/workbooks\/[a-f0-9-]+\/(simplified|publish|sync-wfh)$/i.test(pathname))) ||
+        /^\/api\/hr\/workbooks\/[a-f0-9-]+\/(simplified|publish|sync-wfh|employee-edits)$/i.test(pathname))) ||
       (method === "DELETE" && /^\/api\/hr\/workbooks\/[a-f0-9-]+$/i.test(pathname)) ||
       (method === "PUT" && (pathname === "/api/hr/employee-schedules" ||
         /^\/api\/hr\/(employee-mappings|paid-leave-probation)\/[^/]+$/.test(pathname)))) return "hr";
@@ -451,6 +455,7 @@ app.use("/api", asyncRoute(async (req, res, next) => {
 
 app.post("/api/hr/viewer-code", requireLocalSync, requireAuthentication, requireRole("hr"), requireCsrfToken,
   (req, res) => {
+    if (hostedPortal) return res.sendStatus(404);
     if (req.session.role !== "owner") return res.sendStatus(403);
     res.setHeader("Cache-Control", "private, no-store");
     res.json({ code: viewerPairing.issue(req.session.username) });
@@ -477,13 +482,17 @@ function requireOwner(req, res, next) {
   next();
 }
 
-app.get("/api/owner/review", requireLocalSync, requireAuthentication, requireOwner,
+function requireOwnerReviewConnection(req, res, next) {
+  if (hostedPortal && req.secure) return next();
+  return requireLocalSync(req, res, next);
+}
+app.get("/api/owner/review", requireOwnerReviewConnection, requireAuthentication, requireOwner,
   asyncRoute(async (_req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
     res.json(await ownerApproval.lock(() => ownerApproval.list()));
   }),
 );
-app.post("/api/owner/review/:id", requireLocalSync, requireAuthentication, requireOwner, requireCsrfToken,
+app.post("/api/owner/review/:id", requireOwnerReviewConnection, requireAuthentication, requireOwner, requireCsrfToken,
   asyncRoute(async (req, res) => {
     const { status, ...payload } = await ownerApproval.lock(() =>
       ownerApproval.reviewChange(req.params.id, req.body?.choices));
@@ -722,7 +731,7 @@ app.get(
       hrEmployeeDirectory(req.session.username).then(enableWfhRoster),
       readWfhSettings(),
       listWfhSyncHistory(),
-      cameraTeamStatus(),
+      cameraTeamStatus().then(addPilotCameraStatus),
       readRegisteredMeetEmails(),
       readPaidLeaveProbation(),
       readCameraReceiverLogins(),
@@ -1294,6 +1303,83 @@ app.put(
     const editor = req.session.role === "owner" ? (await readWorkbook(req.params.id))?.record.createdBy : req.session.username;
     const record = await replaceDetailedWorkbook(req.params.id, editor, req.body);
     if (!record) return res.status(404).json({ error: "Detailed report not found." });
+    return res.json(workbookResponse(record));
+  }),
+);
+
+app.post(
+  "/api/hr/workbooks/:id/employee-edits",
+  requireAuthentication,
+  requireRole("hr"),
+  requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const { personId, updatedAt, changes } = req.body ?? {};
+    if (!workbookIdPattern.test(req.params.id) || typeof personId !== "string" ||
+        !(updatedAt === null || typeof updatedAt === "string") ||
+        !Array.isArray(changes) || changes.length > 35 || changes.some((change) =>
+          !containsOnlyKeys(change, ["row", "column", "text"]) ||
+          !Number.isSafeInteger(change.row) || !Number.isSafeInteger(change.column) ||
+          typeof change.text !== "string" || change.text.length > 160)) {
+      return res.status(400).json({ error: "Invalid employee edits." });
+    }
+    const stored = await readWorkbook(req.params.id);
+    if (!stored || !canSyncWfh(stored.record) || (!ownerConfigured && stored.record.createdBy !== req.session.username)) {
+      return res.status(404).json({ error: "Detailed draft report not found." });
+    }
+    const changed = () => res.status(409).json({ error: "The workbook changed. Reopen it and try again." });
+    if ((stored.record.updatedAt ?? null) !== updatedAt) return changed();
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(stored.buffer);
+    const employees = extractDetailedReportEmployees(workbook).filter((employee) => employee.personId === personId);
+    if (employees.length !== 1) return res.status(400).json({ error: "Select an employee with a unique Person ID." });
+    const { cellLocations } = employees[0];
+    const key = (row, column) => row + ":" + column;
+    const allowed = new Map(["name", "department", "position", "joiningDate"].map((field) => {
+      const { row, column } = cellLocations[field];
+      return [key(row, column), field];
+    }));
+    for (const { statusRow, column } of cellLocations.daily) allowed.set(key(statusRow, column), "status");
+    const statusValues = new Set(["", "P", "A", "WO", "PL", "SL", "CL", "WFH", "DL", APPROVED_HALF_DAY]);
+    const sheet = workbook.worksheets[0];
+    for (const { row, column, text } of changes) {
+      const field = allowed.get(key(row, column));
+      if (!field) return res.status(403).json({ error: "This field cannot be edited by HR." });
+      const value = text.trim();
+      if (field === "status" && !statusValues.has(value)) return res.status(400).json({ error: "Choose a valid attendance status." });
+      const cell = sheet.getCell(row, column);
+      let edited = value || null;
+      if (field === "joiningDate" && value && (cell.value instanceof Date || /^\d{4}-\d{2}-\d{2}$/.test(value))) {
+        const date = new Date(value);
+        if (!Number.isFinite(date.getTime())) return res.status(400).json({ error: "Enter a valid joining date." });
+        edited = date;
+      }
+      cell.value = edited;
+      if (field === "name" && cellLocations.name.mirrorRow && cellLocations.name.mirrorColumn) {
+        sheet.getCell(cellLocations.name.mirrorRow, cellLocations.name.mirrorColumn).value = edited;
+      }
+    }
+    if (!changes.length) return res.json(workbookResponse(stored.record));
+    recalculateWorkingDayTotals(workbook);
+    const [records, closingBalances, probationEnds] = await Promise.all([
+      listWorkbooks(), readPaidLeaveClosingBalances(), readPaidLeaveProbation(),
+    ]);
+    try {
+      await applyWorkbookPaidLeaveBalances(workbook, stored.record.reportMonth, {
+        records: records.filter((item) => ownerConfigured || item.createdBy === req.session.username).map(workbookResponse),
+        closingBalances, probationEnds, validate: true,
+        async loadWorkbook(id) {
+          const historical = await readWorkbook(id);
+          const report = new ExcelJS.Workbook();
+          await report.xlsx.load(historical.buffer);
+          return report;
+        },
+      });
+    } catch (error) {
+      return res.status(409).json({ error: error.message });
+    }
+    const buffer = await workbook.xlsx.writeBuffer();
+    const record = await replaceDetailedWorkbook(req.params.id, stored.record.createdBy, buffer, stored.buffer);
+    if (!record) return changed();
     return res.json(workbookResponse(record));
   }),
 );

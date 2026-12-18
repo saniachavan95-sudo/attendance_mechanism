@@ -1,3 +1,4 @@
+import { extractDetailedReportEmployees } from "../src/reports.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -400,6 +401,11 @@ test("enforces HR/admin access and stores downloadable workbooks", async (t) => 
   employeeSheet.getCell("B1").value = "031";
   employeeSheet.getCell("I1").value = "New roster employee";
   employeeSheet.getCell("P1").value = "Operations";
+  employeeSheet.getCell("A2").value = "Check-in1";
+  employeeSheet.getCell("A3").value = "Check-out1";
+  employeeSheet.getCell("A4").value = "2026-11-01";
+  employeeSheet.getCell("A5").value = "Status";
+  employeeSheet.getCell("AG5").value = 30;
   const workbookBytes = Buffer.from(await generated.xlsx.writeBuffer());
   const upload = await fetch(`${baseUrl}/api/workbooks`, {
     method: "POST",
@@ -417,6 +423,18 @@ test("enforces HR/admin access and stores downloadable workbooks", async (t) => 
   assert.equal(draft.filename, "AttendanceRecord_November_2026.xlsx");
   assert.equal(draft.kind, "detailed");
   assert.equal(draft.status, "draft");
+  const [draftEmployee] = extractDetailedReportEmployees(generated);
+  const punch = draftEmployee.cellLocations.daily[0];
+  const rejectedPunch = await fetch(`${baseUrl}/api/hr/workbooks/${draft.id}/employee-edits`, {
+    method: "POST",
+    headers: { Cookie: hr.cookie, "Content-Type": "application/json", "X-CSRF-Token": hr.session.csrfToken },
+    body: JSON.stringify({
+      personId: draftEmployee.personId,
+      updatedAt: draft.updatedAt ?? null,
+      changes: [{ row: punch.checkInRow, column: punch.column, text: "11:00 AM" }],
+    }),
+  });
+  assert.equal(rejectedPunch.status, 403);
   const generatedRoster = await (await fetch(baseUrl + "/api/hr/employee-mappings", { headers: { Cookie: hr.cookie } })).json();
   const newEmployee = generatedRoster.find((item) => item.personId === "031");
   assert.equal(newEmployee.employeeName, "New roster employee");
