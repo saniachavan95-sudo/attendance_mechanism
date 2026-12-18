@@ -68,6 +68,11 @@ import {
 } from "./storage.js";
 
 dotenv.config();
+if (process.env.NODE_ENV !== "production" && process.env.DAYMARK_PILOT_KEY_FILE && !process.env.DAYMARK_PILOT_KEY) {
+  const key = (await fs.readFile(process.env.DAYMARK_PILOT_KEY_FILE, "utf8")).trim();
+  if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("The HTTPS camera pilot key file is invalid.");
+  process.env.DAYMARK_PILOT_KEY = key;
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(__dirname, "..");
@@ -1024,20 +1029,20 @@ async function archiveMeetAttendance() {
     });
     const today = Date.parse(formatDate.format(new Date()) + "T00:00:00Z");
     const dateAt = (time) => new Date(time).toISOString().slice(0, 10);
-    const lookback = archivedMeeting === meetingCode ? 7 : 29;
+    const lookback = archivedMeeting === meetingCode ? 1 : 29;
     let saved = 0;
-    for (let start = today - lookback * archiveDayMs; start < today; start += 7 * archiveDayMs) {
+    for (let start = today - lookback * archiveDayMs; start <= today; start += 7 * archiveDayMs) {
       const { rows } = await previewGoogleMeetAttendance({
-        fromDate: dateAt(start), toDate: dateAt(Math.min(today, start + 7 * archiveDayMs) - archiveDayMs),
-        timeZone: settings.timeZone, mappings, meetingCode, accessToken,
+        fromDate: dateAt(start), toDate: dateAt(Math.min(today, start + 6 * archiveDayMs)),
+        timeZone: settings.timeZone, mappings, meetingCode, accessToken, includeUnmatched: true,
       });
-      const completed = rows.filter((row) => row.personId && row.checkOutAt && row.sessions.length <= 1000);
-      const result = await ownerApproval.lock(() => saveApprovedMeetAttendance(completed));
+      const completed = rows.filter((row) => row.checkOutAt && row.sessions.length <= 1000);
+      const result = await ownerApproval.lock(() => saveApprovedMeetAttendance(completed, { mergeSessions: true }));
       saved += result.saved.length;
     }
     archivedMeeting = meetingCode;
     meetArchiveStatus.lastSavedAt = new Date().toISOString();
-    meetArchiveStatus.message = saved ? "Saved " + saved + " new employee-day records." : "Archive is up to date.";
+    meetArchiveStatus.message = saved ? "Saved " + saved + " attendance records." : "Archive is up to date.";
   } catch (error) {
     meetArchiveStatus.message = "Automatic archive paused. " + error.message;
   } finally {
@@ -1567,7 +1572,7 @@ if (activeRememberedSessions.length !== rememberedSessions.length) {
 app.listen(port, host, () => {
   if (!viewerMode) {
     setTimeout(() => { void archiveMeetAttendance(); }, 15_000).unref();
-    setInterval(() => { void archiveMeetAttendance(); }, 3_600_000).unref();
+    setInterval(() => { void archiveMeetAttendance(); }, 60_000).unref();
   }
   console.log(`Daymark server listening on http://localhost:${port}`);
   if (host === "0.0.0.0") {

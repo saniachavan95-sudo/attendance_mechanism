@@ -667,7 +667,7 @@ export function meetAttendancePersonId(row) {
   return row.personId ?? "meet:" + createHash("sha256").update(row.googleUser).digest("hex");
 }
 
-export async function saveApprovedMeetAttendance(approvedRows) {
+export async function saveApprovedMeetAttendance(approvedRows, { mergeSessions = false } = {}) {
   await ensureStorage();
   return serializeWfhWrite(async () => {
     const paths = getPaths();
@@ -675,10 +675,11 @@ export async function saveApprovedMeetAttendance(approvedRows) {
       readWfhCollection(paths.wfhAttendance, validateStoredAttendance, "WFH attendance"),
       readWfhCollection(paths.employeeMappings, validateStoredMapping, "employee mapping"),
     ]);
-    const existing = new Set(records.filter((item) =>
+    const existing = new Map(records.filter((item) =>
       item.source !== "MOCK_SIMULATED"
-    ).map((item) => item.personId + ":" + item.attendanceDate));
+    ).map((item) => [item.personId + ":" + item.attendanceDate, item]));
     const created = [];
+    const updated = [];
     const skipped = [];
     const now = new Date().toISOString();
     const retired = new Set(await readRetiredEmployeeIds());
@@ -688,7 +689,28 @@ export async function saveApprovedMeetAttendance(approvedRows) {
       const mapping = mappings.find((item) => !retired.has(row.personId) && item.personId === row.personId &&
         item.externalIdentityRef === row.googleUser && item.mappingStatus === "ACTIVE" && item.wfhTrackingEnabled);
       const mappingChanged = Boolean(row.personId && !mapping);
-      if (mappingChanged || existing.has(key) || !row.checkInAt || !row.checkOutAt) {
+      const current = existing.get(key);
+      if (!mappingChanged && mergeSessions && current?.source === "GOOGLE_MEET" &&
+          !current.auditHistory.length && row.checkInAt && row.checkOutAt) {
+        const priorSessions = current.meetSessions ?? [current];
+        const sessions = [...new Map([...priorSessions, ...row.sessions].map(({ checkInAt, checkOutAt }) =>
+          [checkInAt + ":" + checkOutAt, { checkInAt, checkOutAt }],
+        )).values()].sort((a, b) => a.checkInAt.localeCompare(b.checkInAt));
+        if (sessions.length > priorSessions.length && sessions.length <= 1000) {
+          const record = validateStoredAttendance({
+            ...current,
+            checkInAt: sessions[0].checkInAt,
+            checkOutAt: sessions.map((session) => session.checkOutAt).sort().at(-1),
+            meetSessions: sessions,
+            updatedAt: now,
+          });
+          records[records.indexOf(current)] = record;
+          existing.set(key, record);
+          updated.push(record);
+        }
+        continue;
+      }
+      if (mappingChanged || current || !row.checkInAt || !row.checkOutAt) {
         skipped.push({
           personId,
           attendanceDate: row.attendanceDate,
@@ -713,11 +735,11 @@ export async function saveApprovedMeetAttendance(approvedRows) {
         createdAt: now,
         updatedAt: now,
       });
-      existing.add(key);
+      existing.set(key, record);
       created.push(record);
     }
-    if (created.length) await writeJsonAtomically(paths.wfhAttendance, [...records, ...created]);
-    return { saved: created.map(({ personId, attendanceDate }) => ({ personId, attendanceDate })), skipped };
+    if (created.length || updated.length) await writeJsonAtomically(paths.wfhAttendance, [...records, ...created]);
+    return { saved: [...created, ...updated].map(({ personId, attendanceDate }) => ({ personId, attendanceDate })), skipped };
   });
 }
 

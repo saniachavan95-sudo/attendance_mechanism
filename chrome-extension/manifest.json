@@ -7,7 +7,7 @@
     "storage"
   ],
   "host_permissions": [
-    "https://brussels-scripts-hopkins-uni.trycloudflare.com/*"
+    "https://care-primary-voters-peterson.trycloudflare.com/*"
   ],
   "background": {
     "service_worker": "background.js"
