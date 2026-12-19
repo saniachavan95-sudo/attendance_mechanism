@@ -145,6 +145,7 @@ function removeTimestampOnlyPatches(patches) {
 export function createApprovalReview(directory) {
   const queueFile = path.join(directory, "owner-review.json");
   const transactionFile = path.join(directory, "owner-review-transaction.json");
+  const hrActivityFile = path.join(directory, "hr-activity.json");
   let requests = Promise.resolve();
   function lock(operation) {
     const result = requests.then(operation);
@@ -341,10 +342,152 @@ export function createApprovalReview(directory) {
     });
   }
 
-  function route(req, res, next, owner) {
+  const readHrActivity = async () => JSON.parse((await read(hrActivityFile)) ?? "[]");
+  async function hrActivity() {
+    const roster = rows(await read(filepath(directory, "employee-mapping.json")), "employee-mapping.json");
+    return (await readHrActivity()).map(({ undo, targets, ...entry }) => {
+      const employees = new Map();
+      if (entry.attendanceEmployee) employees.set(entry.attendanceEmployee.personId, entry.attendanceEmployee);
+      for (const change of entry.employeeTypeChanges ?? []) {
+        employees.set(change.personId, { personId: change.personId, name: change.name });
+      }
+      for (const { filename, key } of targets ?? undo ?? []) {
+        const id = filename === "wfh-attendance.json" ? key.split(" / ")[0] :
+          ["employee-mapping.json", "employee-schedules.json", "paid-leave-probation.json"].includes(filename) ? key : null;
+        if (id && !employees.has(id)) employees.set(id, { personId: id, name: roster.get(id)?.employeeName ?? "" });
+      }
+      for (const label of entry.labels) {
+        const id = /^Person ID (.+)$/.exec(label)?.[1];
+        if (id && !employees.has(id)) employees.set(id, { personId: id, name: roster.get(id)?.employeeName ?? "" });
+      }
+      return { ...entry, employees: [...employees.values()], canUndo: Boolean(undo?.length && !entry.undoneAt) };
+    });
+  }
+
+  async function markHrActivityReviewed(id) {
+    await recovery();
+    const entries = await readHrActivity();
+    const entry = entries.find((item) => item.id === id);
+    if (!entry) return { status: 404, error: "This activity is no longer available." };
+    if (entry.undoneAt) return { status: 409, error: "This change has already been undone." };
+    if (!entry.reviewedAt) {
+      entry.reviewedAt = new Date().toISOString();
+      await write(hrActivityFile, json(entries));
+    }
+    return { status: 200, reviewedAt: entry.reviewedAt };
+  }
+
+  async function undoHrActivity(id) {
+    await recovery();
+    const entries = await readHrActivity();
+    const index = entries.findIndex((entry) => entry.id === id);
+    const entry = entries[index];
+    if (!entry?.undo?.length || entry.undoneAt) {
+      return { status: 409, error: "This activity is no longer available to undo." };
+    }
+    const queue = await pending();
+    const conflict = () => ({ status: 409, error: "A newer change affects this record. Nothing was undone." });
+    if ([...queue.flatMap((change) => change.patches), ...entries.slice(0, index)
+      .filter((change) => !change.undoneAt).flatMap((change) => change.targets ?? change.undo ?? [])]
+      .some((later) => entry.undo.some((patch) => sameTarget(patch, later)))) return conflict();
+
+    const filesToWrite = new Map();
+    for (const patch of entry.undo) {
+      if (patch.binary) {
+        const buffer = await read(filepath(directory, patch.filename));
+        const current = buffer ? present(buffer.toString("base64")) : blank;
+        if (!equal(current, patch.after)) return conflict();
+        filesToWrite.set(patch.filename, patch.before[0] ? patch.before[1] : null);
+        continue;
+      }
+      if (!filesToWrite.has(patch.filename)) {
+        filesToWrite.set(patch.filename, rows(await read(filepath(directory, patch.filename)), patch.filename));
+      }
+      const file = filesToWrite.get(patch.filename);
+      if (!equal(readValue(file, patch), patch.after) ||
+          (patch.field !== null && !file.has(patch.key))) return conflict();
+      updateValue(file, { ...patch, after: patch.before });
+    }
+    entry.undoneAt = new Date().toISOString();
+    await write(transactionFile, json({
+      files: [
+        ...Array.from(filesToWrite, ([filename, value]) => [
+          filename, value instanceof Map ? Buffer.from(encode(value, filename)).toString("base64") : value,
+        ]),
+        ["hr-activity.json", Buffer.from(json(entries)).toString("base64")],
+      ],
+      queue,
+    }));
+    await recovery();
+    return { status: 200, undone: true };
+  }
+
+  async function recordHrActivity(req, res, next, username) {
+    const pathname = req.originalUrl.split("?")[0];
+    const includeBooks = pathname === "/api/workbooks" || pathname.startsWith("/api/hr/workbooks/");
+    const before = await capture(directory, includeBooks);
+    await waitForResponse(res, next);
+    if (!res.writableFinished || res.statusCode >= 300) return;
+    try {
+      const patches = await captureChanges(directory, before, includeBooks);
+      if (!patches.length) return;
+      const action = pathname.endsWith("/employee-edits") ? "Edited report employee"
+        : pathname.startsWith("/api/hr/paid-leave-probation/") ? "Updated paid leave eligibility"
+        : pathname.endsWith("/meet-approve") ? "Saved Google Meet attendance"
+        : pathname.endsWith("/sync-wfh") ? "Synced WFH attendance"
+        : pathname.endsWith("/simplified") ? "Created simplified report"
+        : pathname.endsWith("/publish") ? "Published report"
+        : pathname === "/api/workbooks" ? "Saved workbook"
+        : req.method === "DELETE" ? "Deleted report"
+        : "Updated employee details";
+      const labels = [...new Set(patches.map(label))];
+      if (pathname.endsWith("/employee-edits") && typeof req.body?.personId === "string") {
+        labels.unshift("Person ID " + req.body.personId);
+      }
+      const entries = await readHrActivity();
+      entries.unshift({
+        id: randomUUID(), at: new Date().toISOString(), username, action,
+        labels: labels.slice(0, 20), additionalChanges: Math.max(0, labels.length - 20),
+        employeeTypeChanges: patches
+          .filter((patch) => patch.filename === "employee-mapping.json" && patch.field === "employeeType")
+          .map(({ key, before, after, rowBefore }) => ({
+            personId: key, name: rowBefore?.employeeName ?? key,
+            before: before[1] ?? null, after: after[1] ?? null,
+          })),
+        ...(res.locals?.hrAttendanceActivity && {
+          attendanceEmployee: res.locals.hrAttendanceActivity.employee,
+          dailyAttendanceChanges: res.locals.hrAttendanceActivity.changes,
+        }),
+        undo: patches,
+        targets: patches.map(({ filename, key, field, binary }) => ({ filename, key, field, binary })),
+      });
+      const recent = entries.slice(0, 200);
+      let remaining = 32 * 1024 * 1024;
+      for (const entry of recent) {
+        if (!entry.undo) continue;
+        const size = Buffer.byteLength(JSON.stringify(entry.undo));
+        if (size > remaining) {
+          delete entry.undo;
+          continue;
+        }
+        remaining -= size;
+      }
+      await write(hrActivityFile, json(recent));
+    } catch (error) {
+      console.error("Could not record HR activity:", error.message);
+    }
+  }
+
+  function route(req, res, next, session) {
     return lock(async () => {
       await recovery();
-      if (!owner) return waitForResponse(res, next);
+      if (session?.role !== "owner") {
+        if (session?.role === "hr" && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
+            (req.originalUrl.startsWith("/api/hr/") || req.originalUrl === "/api/workbooks")) {
+          return recordHrActivity(req, res, next, session.username);
+        }
+        return waitForResponse(res, next);
+      }
       const { workspace, queue } = await materialize();
       try {
         const includeBooks = req.method !== "GET" && (
@@ -372,7 +515,7 @@ export function createApprovalReview(directory) {
     });
   }
 
-  return { lock, list, reviewChange, route, stage };
+  return { lock, list, reviewChange, route, stage, hrActivity, markHrActivityReviewed, undoHrActivity };
 }
 
 function waitForResponse(res, next) {

@@ -21,7 +21,7 @@ import helmet from "helmet";
 import ExcelJS from "exceljs";
 import { hashPassword, hashSessionToken, verifyPassword } from "./passwords.js";
 import { closeMeetConnection, connectMeetDesktop, hasSavedMeetAuthorization, meetAccessToken, refreshSavedMeetAccess } from "./meet-desktop-auth.js";
-import { previewGoogleMeetAttendance } from "./google-meet-preview.js";
+import { previewGoogleMeetAttendance, missingCameraDataReason } from "./google-meet-preview.js";
 import { acceptCameraHeartbeat, cameraPilotSnapshot, isLocalCameraRequest, readCameraPilotNotification, startCameraPilot, stopCameraPilot } from "./camera-pilot.js";
 import { cameraOffTotalsForMeetRows, cameraTeamStatus, enrollCamera, issueCameraCode, revokeCamera, teamCameraHeartbeat } from "./camera-team.js";
 import { getAttendanceProvider } from "./wfh-providers.js";
@@ -297,7 +297,7 @@ const hrReadPaths = new Set([
 function pairedRequestRole(method, pathname) {
   if (method === "GET" && (pathname === "/api/workbooks" ||
       /^\/api\/workbooks\/[a-f0-9-]+\/download$/i.test(pathname))) return "admin";
-  if ((method === "GET" && (hrReadPaths.has(pathname) || /^\/api\/hr\/workbooks\/[a-f0-9-]+\/preview$/i.test(pathname))) ||
+  if ((method === "GET" && (hrReadPaths.has(pathname) || /^\/api\/hr\/workbooks\/[a-f0-9-]+\/(preview|month-end-review)$/i.test(pathname))) ||
       (method === "POST" && (["/api/workbooks", "/api/hr/wfh/meet-preview", "/api/hr/wfh/meet-approve"].includes(pathname) ||
         /^\/api\/hr\/workbooks\/[a-f0-9-]+\/(simplified|publish|sync-wfh|employee-edits)$/i.test(pathname))) ||
       (method === "DELETE" && /^\/api\/hr\/workbooks\/[a-f0-9-]+$/i.test(pathname)) ||
@@ -486,6 +486,24 @@ function requireOwnerReviewConnection(req, res, next) {
   if (hostedPortal && req.secure) return next();
   return requireLocalSync(req, res, next);
 }
+app.get("/api/owner/hr-activity", requireOwnerReviewConnection, requireAuthentication, requireOwner,
+  asyncRoute(async (_req, res) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.json(await ownerApproval.lock(() => ownerApproval.hrActivity()));
+  }),
+);
+app.post("/api/owner/hr-activity/:id/review", requireOwnerReviewConnection, requireAuthentication, requireOwner, requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const { status, ...payload } = await ownerApproval.lock(() => ownerApproval.markHrActivityReviewed(req.params.id));
+    return res.status(status).json(payload);
+  }),
+);
+app.post("/api/owner/hr-activity/:id/undo", requireOwnerReviewConnection, requireAuthentication, requireOwner, requireCsrfToken,
+  asyncRoute(async (req, res) => {
+    const { status, ...payload } = await ownerApproval.lock(() => ownerApproval.undoHrActivity(req.params.id));
+    return res.status(status).json(payload);
+  }),
+);
 app.get("/api/owner/review", requireOwnerReviewConnection, requireAuthentication, requireOwner,
   asyncRoute(async (_req, res) => {
     res.setHeader("Cache-Control", "private, no-store");
@@ -501,7 +519,7 @@ app.post("/api/owner/review/:id", requireOwnerReviewConnection, requireAuthentic
 );
 app.use("/api", asyncRoute(async (req, res, next) => {
   if (!ownerConfigured || viewerMode) return next();
-  await ownerApproval.route(req, res, next, getSession(req)?.role === "owner");
+  await ownerApproval.route(req, res, next, getSession(req));
 }));
 
 app.use("/api/hr", (req, res, next) => {
@@ -628,13 +646,14 @@ app.put(
   requireCsrfToken,
   asyncRoute(async (req, res) => {
     if (!containsOnlyKeys(req.body, [
-      "employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType",
+      "employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType", "workEmailPending",
     ])) {
       return res.status(400).json({ error: "The employee mapping update contains unsupported fields." });
     }
+    if (Object.hasOwn(req.body ?? {}, "workEmailPending") && req.session.role !== "owner") return res.sendStatus(403);
     try {
       const changes = {};
-      for (const key of ["employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType"]) {
+      for (const key of ["employeeName", "department", "externalIdentityRef", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType", "workEmailPending"]) {
         if (Object.hasOwn(req.body ?? {}, key)) changes[key] = req.body[key];
       }
       const mapping = await updateEmployeeMapping(req.params.personId, changes);
@@ -737,6 +756,9 @@ app.get(
       readCameraReceiverLogins(),
     ]);
     const cameraTest = isLocalCameraRequest(req) ? cameraPilotSnapshot() : null;
+    const cameraSetup = req.session.role === "owner"
+      ? process.env.DAYMARK_PILOT_KEY ? await addPilotCameraStatus([]).catch(() => null) : cameraTeam
+      : null;
     return res.json({
       attendance: attendance.filter((record) => record.source !== "MOCK_SIMULATED").map((record) => ({
         ...record,
@@ -754,6 +776,8 @@ app.get(
       cameraOffByDay: [],
       notifications: [],
       cameraTeam,
+      cameraSetup,
+      canManageEmployeeSetup: req.session.role === "owner",
       cameraTest: cameraTest && { active: cameraTest.active, connected: cameraTest.connected },
       settings,
       syncHistory,
@@ -1127,7 +1151,19 @@ app.post(
         record.source !== "MOCK_SIMULATED"
       ).map((record) => record.personId + ":" + record.attendanceDate));
       const emails = await readRegisteredMeetEmails();
-      const rows = (await addPilotCameraTotals(await cameraOffTotalsForMeetRows(preview.rows))).map((row, index) => ({
+      const legacyTotals = await cameraOffTotalsForMeetRows(preview.rows);
+      const httpsPilot = Boolean(process.env.DAYMARK_PILOT_KEY);
+      const [cameraTotals, enrollments] = await Promise.all([
+        addPilotCameraTotals(legacyTotals).catch(() => null),
+        (httpsPilot
+          ? process.env.DAYMARK_PILOT_KEY_FILE ? addPilotCameraStatus([]) : Promise.resolve(null)
+          : cameraTeamStatus()).catch(() => null),
+      ]);
+      const enrolledIds = cameraTotals && enrollments
+        ? new Set(enrollments.filter((entry) => entry.enrolled).map((entry) => entry.personId))
+        : null;
+      const rows = (cameraTotals ?? legacyTotals).map((row, index) => ({
+        cameraDataReason: missingCameraDataReason(row, mappings, enrolledIds),
         ...row,
         approvalId: index + 1,
         registeredEmail: emails.get(row.personId) ?? null,
@@ -1332,13 +1368,20 @@ app.post(
     await workbook.xlsx.load(stored.buffer);
     const employees = extractDetailedReportEmployees(workbook).filter((employee) => employee.personId === personId);
     if (employees.length !== 1) return res.status(400).json({ error: "Select an employee with a unique Person ID." });
-    const { cellLocations } = employees[0];
+    const [employee] = employees;
+    const { cellLocations } = employee;
     const key = (row, column) => row + ":" + column;
     const allowed = new Map(["name", "department", "position", "joiningDate"].map((field) => {
       const { row, column } = cellLocations[field];
       return [key(row, column), field];
     }));
-    for (const { statusRow, column } of cellLocations.daily) allowed.set(key(statusRow, column), "status");
+    const dailyCells = new Map();
+    cellLocations.daily.forEach(({ statusRow, column }, index) => {
+      const address = key(statusRow, column);
+      allowed.set(address, "status");
+      dailyCells.set(address, employee.dailyAttendance[index]);
+    });
+    const attendanceEdits = new Map();
     const statusValues = new Set(["", "P", "A", "WO", "PL", "SL", "CL", "WFH", "DL", APPROVED_HALF_DAY]);
     const sheet = workbook.worksheets[0];
     for (const { row, column, text } of changes) {
@@ -1352,6 +1395,11 @@ app.post(
         const date = new Date(value);
         if (!Number.isFinite(date.getTime())) return res.status(400).json({ error: "Enter a valid joining date." });
         edited = date;
+      }
+      if (field === "status") {
+        const address = key(row, column);
+        const day = dailyCells.get(address);
+        attendanceEdits.set(address, { date: day.date, before: day.status, after: value });
       }
       cell.value = edited;
       if (field === "name" && cellLocations.name.mirrorRow && cellLocations.name.mirrorColumn) {
@@ -1380,6 +1428,10 @@ app.post(
     const buffer = await workbook.xlsx.writeBuffer();
     const record = await replaceDetailedWorkbook(req.params.id, stored.record.createdBy, buffer, stored.buffer);
     if (!record) return changed();
+    res.locals.hrAttendanceActivity = {
+      employee: { personId: employee.personId, name: employee.name },
+      changes: [...attendanceEdits.values()].filter(({ before, after }) => before !== after),
+    };
     return res.json(workbookResponse(record));
   }),
 );
@@ -1468,6 +1520,69 @@ app.get(
   asyncRoute(async (req, res) => {
     const records = await listWorkbooks();
     res.json(records.filter((record) => ownerConfigured || record.createdBy === req.session.username).map(workbookResponse));
+  }),
+);
+
+app.get("/api/hr/workbooks/:id/month-end-review", requireAuthentication, requireRole("hr"),
+  asyncRoute(async (req, res) => {
+    if (!workbookIdPattern.test(req.params.id)) return res.status(404).json({ error: "Workbook not found." });
+    const stored = await readWorkbook(req.params.id);
+    if (stored?.record.kind !== "simplified" || (!ownerConfigured && stored.record.createdBy !== req.session.username)) {
+      return res.status(404).json({ error: "Simplified report not found." });
+    }
+    const { reportMonth, sourceReportId } = stored.record;
+    const [attendance, mappings, settings, setup, source] = await Promise.all([
+      listWfhAttendance(), listEmployeeMappings(), readWfhSettings(), readMeetSetup(),
+      sourceReportId ? readWorkbook(sourceReportId) : null,
+    ]);
+    const names = new Map(mappings.map((entry) => [entry.personId, entry.employeeName]));
+    const unmatched = new Map();
+    const openSessions = [];
+    const skippedWfh = [];
+    const warnings = [];
+    const entry = (name, date, reason) => ({ name, date, reason });
+    for (const record of attendance) {
+      if (record.source !== "GOOGLE_MEET" || !record.meetParticipantName ||
+          !record.attendanceDate.startsWith(reportMonth + "-")) continue;
+      unmatched.set(record.personId + ":" + record.attendanceDate,
+        entry(record.meetParticipantName, record.attendanceDate, "Saved Meet record without an employee match."));
+    }
+    try {
+      const token = setup && await refreshSavedMeetAccess(setup, updateMeetAuthorization);
+      if (!token || !setup.meetingCode) throw new Error("Google Meet is disconnected.");
+      const preview = await previewGoogleMeetAttendance({
+        month: reportMonth, timeZone: settings.timeZone, mappings, meetingCode: setup.meetingCode,
+        accessToken: token, includeUnmatched: true,
+      });
+      for (const row of preview.rows) {
+        const name = row.employeeName ?? row.meetDisplayName ?? "Name unavailable";
+        if (!row.personId) unmatched.set(meetAttendancePersonId(row) + ":" + row.attendanceDate,
+          entry(name, row.attendanceDate, "Meet account without an employee match."));
+        else unmatched.delete(meetAttendancePersonId({ ...row, personId: null }) + ":" + row.attendanceDate);
+        if (!row.checkOutAt) openSessions.push(entry(name, row.attendanceDate, "Google Meet has not reported a leave time."));
+      }
+    } catch {
+      warnings.push("Google Meet could not be checked. Saved unmatched records are still shown.");
+    }
+    if (!source || source.record.kind === "simplified" ||
+        (!ownerConfigured && source.record.createdBy !== req.session.username)) {
+      warnings.push("The source detailed workbook is unavailable. Skipped WFH entries could not be checked.");
+    } else {
+      try {
+        const workbook = new ExcelJS.Workbook();
+        await workbook.xlsx.load(source.buffer);
+        const proposals = previewWfhWorkbookSync(workbook, attendance, { reportMonth, timeZone: settings.timeZone });
+        for (const proposal of proposals) {
+          if (proposal.alreadySynced) continue;
+          skippedWfh.push(entry(proposal.employee?.name ?? names.get(proposal.personId) ?? proposal.personId,
+            proposal.attendanceDate, proposal.conflict ?? "Saved WFH entry has not been synced into this report."));
+        }
+      } catch {
+        warnings.push("The source detailed workbook could not be checked for skipped WFH entries.");
+      }
+    }
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json({ reportMonth, unmatched: [...unmatched.values()], openSessions, skippedWfh, warnings });
   }),
 );
 

@@ -14,6 +14,7 @@ export async function addPilotCameraStatus(legacy, now = Date.now()) {
     statusByPerson.set(personId, {
       personId,
       enrolled: Boolean(tokenHash),
+      lastUpdateAt: Number.isFinite(last?.at) ? new Date(last.at).toISOString() : null,
       connected: Boolean(tokenHash && last && now - last.at >= 0 &&
         now - last.at <= 15_000 && last.state !== "DISCONNECTED"),
     });

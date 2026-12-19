@@ -749,6 +749,12 @@
   vertical-align: middle;
 }
 
+.wfh-camera-data-reason {
+  display: block;
+  margin-top: 0.2rem;
+  white-space: normal;
+}
+
 #wfh-meet-results td.wfh-registered-email {
   min-width: 10rem;
   overflow-wrap: anywhere;

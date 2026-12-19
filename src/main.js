@@ -165,6 +165,131 @@ async function requestJson(url, options = {}) {
 }
 
 const pairingPanel = document.querySelector("#daymark-pairing");
+const hrActivityButton = document.querySelector("#hr-activity-open");
+const hrActivityDialog = document.querySelector("#hr-activity-dialog");
+const hrActivityFilter = document.querySelector("#hr-activity-filter");
+const hrActivityEmployee = document.querySelector("#hr-activity-employee");
+const hrActivityDate = document.querySelector("#hr-activity-date");
+const hrActivityAction = document.querySelector("#hr-activity-action");
+const hrActivityDay = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+});
+let hrActivityEntries = [];
+
+async function loadHrActivity(feedback = "") {
+  const status = document.querySelector("#hr-activity-status");
+  document.querySelector("#hr-activity-entries").replaceChildren();
+  status.textContent = "Loading HR activity…";
+  if (!hrActivityDialog.open) hrActivityDialog.showModal();
+  try {
+    hrActivityEntries = await requestJson("/api/owner/hr-activity");
+    const selected = hrActivityAction.value;
+    const actions = [...new Set(hrActivityEntries.map((entry) => entry.action))].sort();
+    hrActivityAction.replaceChildren(new Option("All actions", ""),
+      ...actions.map((action) => new Option(action, action)));
+    if (actions.includes(selected)) hrActivityAction.value = selected;
+    renderHrActivity(feedback);
+  } catch (error) {
+    hrActivityEntries = [];
+    status.textContent = error.message;
+  }
+}
+
+function renderHrActivity(feedback = "") {
+  const status = document.querySelector("#hr-activity-status");
+  const entries = document.querySelector("#hr-activity-entries");
+  entries.replaceChildren();
+  const activity = hrActivityEntries;
+  const query = hrActivityEmployee.value.trim().toLowerCase();
+  const visible = activity.filter((entry) => {
+    const reviewStatus = entry.undoneAt ? "undone" : entry.reviewedAt ? "reviewed" : "pending";
+    return (hrActivityFilter.value === "all" || hrActivityFilter.value === reviewStatus)
+      && (!query || entry.employees?.some(({ personId, name }) => (name + " " + personId).toLowerCase().includes(query)))
+      && (!hrActivityDate.value || hrActivityDay.format(new Date(entry.at)) === hrActivityDate.value)
+      && (!hrActivityAction.value || entry.action === hrActivityAction.value);
+  });
+  status.textContent = feedback || (visible.length ? "" : activity.length
+    ? "No changes match this view." : "No HR changes recorded yet.");
+  for (const entry of visible) {
+    const item = document.createElement("article");
+    item.className = "wfh-sync-proposal";
+    const heading = document.createElement("h3");
+    heading.textContent = entry.action;
+    const time = document.createElement("p");
+    time.textContent = entry.username + " · " + new Date(entry.at).toLocaleString();
+    const details = document.createElement("p");
+    details.textContent = entry.labels.join(", ") +
+      (entry.additionalChanges ? " and " + entry.additionalChanges + " more" : "");
+    item.append(heading, time, details);
+    const employeeTypes = { permanent: "Permanent employee", probation: "Probation employee" };
+    for (const change of entry.employeeTypeChanges ?? []) {
+      const line = document.createElement("p");
+      const previous = employeeTypes[change.before] ?? change.before ?? "No value";
+      const current = employeeTypes[change.after] ?? change.after ?? "No value";
+      line.textContent = change.name + " (" + change.personId + ") · " + previous + " → " + current;
+      item.append(line);
+    }
+    if (entry.dailyAttendanceChanges?.length) {
+      const { name, personId } = entry.attendanceEmployee;
+      item.append(createPreviewTable("Daily attendance edits for " + name + " (" + personId + ")",
+        ["Attendance date", "Previous status", "New status"],
+        entry.dailyAttendanceChanges.map(({ date, before, after }) => [date, before || "—", after || "—"])));
+    }
+    if (entry.reviewedAt) {
+      const reviewed = document.createElement("p");
+      reviewed.textContent = "Reviewed · " + new Date(entry.reviewedAt).toLocaleString();
+      item.append(reviewed);
+    }
+    if (!entry.reviewedAt && !entry.undoneAt) {
+      const review = document.createElement("button");
+      review.type = "button";
+      review.className = "secondary-button";
+      review.textContent = "Changes saved";
+      review.addEventListener("click", async () => {
+        review.disabled = true;
+        try {
+          await requestJson("/api/owner/hr-activity/" + encodeURIComponent(entry.id) + "/review", postOptionsForMain({}));
+          await loadHrActivity("Marked as reviewed.");
+        } catch (error) {
+          status.textContent = error.message;
+          review.disabled = false;
+        }
+      });
+      item.append(review);
+    }
+    if (entry.canUndo) {
+      const undo = document.createElement("button");
+      undo.type = "button";
+      undo.className = "secondary-button";
+      undo.textContent = "Undo change";
+      undo.addEventListener("click", async () => {
+        if (!window.confirm("Undo this HR change and restore the previous values for everyone?")) return;
+        undo.disabled = true;
+        try {
+          await requestJson("/api/owner/hr-activity/" + encodeURIComponent(entry.id) + "/undo", postOptionsForMain({}));
+          await loadHrActivity("Change undone.");
+          await Promise.all([refreshWfhRoster(), refreshHrWorkbookList()]);
+        } catch (error) {
+          status.textContent = error.message;
+          undo.disabled = false;
+        }
+      });
+      item.append(undo);
+    } else if (entry.undoneAt) {
+      const notice = document.createElement("p");
+      notice.textContent = "Undone";
+      item.append(notice);
+    }
+    entries.append(item);
+  }
+
+}
+hrActivityButton.addEventListener("click", () => void loadHrActivity());
+hrActivityFilter.addEventListener("change", () => renderHrActivity());
+hrActivityEmployee.addEventListener("input", () => renderHrActivity());
+hrActivityDate.addEventListener("change", () => renderHrActivity());
+hrActivityAction.addEventListener("change", () => renderHrActivity());
+
 const ownerSyncPanel = document.querySelector("#daymark-owner-sync");
 const pairingForm = document.querySelector("#daymark-pair-form");
 const pairingStatus = document.querySelector("#daymark-pair-status");
@@ -215,6 +340,7 @@ document.querySelector("#daymark-revoke-pairing").addEventListener("click", asyn
 
 function showLogin(setupRequired = false) {
   ownerReview.setEnabled(false);
+  hrActivityButton.hidden = true;
   clearInterval(sharedRefreshTimer);
   pairingPanel.hidden = true;
   ownerSyncPanel.hidden = true;
@@ -246,6 +372,7 @@ async function showDashboard(session) {
   clearInterval(sharedRefreshTimer);
   ownerSyncPanel.hidden = session.user.role !== "owner" || session.hostedPortal;
   ownerReview.setEnabled(session.user.role === "owner" && !session.viewerMode);
+  hrActivityButton.hidden = session.user.role !== "owner" || session.viewerMode;
   pairingPanel.hidden = true;
   if (session.viewerMode) {
     const { paired } = await requestJson("/api/viewer/connection");
@@ -362,8 +489,8 @@ function renderHrWorkbooks(records) {
         const publishButton = document.createElement("button");
         publishButton.className = "publish-button";
         publishButton.type = "button";
-        publishButton.textContent = "Publish";
-        publishButton.addEventListener("click", () => publishHrWorkbook(record.id, publishButton));
+        publishButton.textContent = "Review & publish";
+        publishButton.addEventListener("click", () => reviewBeforePublishing(record, publishButton));
         actionCell.append(publishButton);
       }
     } else {
@@ -440,6 +567,54 @@ async function refreshHrWorkbookList() {
   } finally {
     elements.hrWorkbooksLoading.hidden = true;
     elements.refreshHrWorkbooks.disabled = false;
+  }
+}
+
+async function reviewBeforePublishing(record, button) {
+  const dialog = document.querySelector("#month-end-review-dialog");
+  const status = document.querySelector("#month-end-review-status");
+  const results = document.querySelector("#month-end-review-results");
+  const publish = document.querySelector("#month-end-confirm-publish");
+  const controller = new AbortController();
+  results.replaceChildren();
+  status.textContent = "Checking " + record.reportMonth + "…";
+  publish.disabled = true;
+  publish.onclick = null;
+  dialog.addEventListener("close", () => controller.abort(), { once: true });
+  dialog.showModal();
+  try {
+    const review = await requestJson("/api/hr/workbooks/" + encodeURIComponent(record.id) + "/month-end-review",
+      { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    status.textContent = "Report month: " + review.reportMonth + ". " + review.warnings.join(" ");
+    for (const [label, items] of [
+      ["Unmatched Meet records", review.unmatched],
+      ["Open Meet sessions", review.openSessions],
+      ["Skipped or unsynced WFH entries", review.skippedWfh],
+    ]) {
+      const section = createPreviewSection(label + " (" + items.length + ")", "employee-table-section");
+      if (items.length) {
+        section.append(createPreviewTable(label, ["Employee or participant", "Date", "Reason"],
+          items.map(({ name, date, reason }) => [name, date, reason])));
+      } else {
+        const empty = document.createElement("p");
+        empty.textContent = "No entries found.";
+        section.append(empty);
+      }
+      results.append(section);
+    }
+    const note = document.createElement("p");
+    note.className = "wfh-help";
+    note.textContent = "Open sessions are based on the history Google Meet still provides.";
+    results.append(note);
+    publish.disabled = false;
+    publish.onclick = () => {
+      publish.disabled = true;
+      dialog.close();
+      void publishHrWorkbook(record.id, button);
+    };
+  } catch (error) {
+    if (!controller.signal.aborted) status.textContent = error.message;
   }
 }
 

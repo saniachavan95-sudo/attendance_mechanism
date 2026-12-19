@@ -429,7 +429,7 @@ function validateStoredMapping(value) {
     [
       "personId", "employeeName", "externalIdentityRef", "wfhTrackingEnabled", "createdAt", "updatedAt",
     ],
-    ["department", "mappingStatus", "joiningDate", "employeeType", "verifiedMeetDisplayName"],
+    ["department", "mappingStatus", "joiningDate", "employeeType", "verifiedMeetDisplayName", "workEmailPending"],
     "The stored employee mapping",
   );
   const fields = validateMappingInput({
@@ -450,6 +450,7 @@ function validateStoredMapping(value) {
   }
   return {
     ...fields,
+    ...(value.workEmailPending === true && { workEmailPending: true }),
     ...(fields.externalIdentityRef && value.verifiedMeetDisplayName && {
       verifiedMeetDisplayName: validatedText(value.verifiedMeetDisplayName, "The confirmed Meet display name", 160),
     }),
@@ -1051,9 +1052,12 @@ export async function updateEmployeeMapping(personId, changes) {
   assertKeys(
     changes,
     [],
-    ["employeeName", "externalIdentityRef", "department", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType", "verifiedMeetDisplayName"],
+    ["employeeName", "externalIdentityRef", "department", "wfhTrackingEnabled", "mappingStatus", "joiningDate", "employeeType", "verifiedMeetDisplayName", "workEmailPending"],
     "The employee mapping update",
   );
+  if (Object.hasOwn(changes, "workEmailPending") && typeof changes.workEmailPending !== "boolean") {
+    throw new TypeError("Choose whether the employee is waiting for a work email.");
+  }
   await ensureStorage();
   return serializeWfhWrite(async () => {
     const paths = getPaths();
@@ -1077,6 +1081,7 @@ export async function updateEmployeeMapping(personId, changes) {
           : current.wfhTrackingEnabled,
         mappingStatus: Object.hasOwn(changes, "mappingStatus") ? changes.mappingStatus : current.mappingStatus,
       }),
+      workEmailPending: changes.workEmailPending ?? current.workEmailPending,
       verifiedMeetDisplayName: changes.verifiedMeetDisplayName ??
         (Object.hasOwn(changes, "externalIdentityRef") && changes.externalIdentityRef !== current.externalIdentityRef
           ? undefined : current.verifiedMeetDisplayName),

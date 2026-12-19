@@ -67,6 +67,25 @@ export function normalizedMeetName(value) {
   return typeof value === "string" ? value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase() : "";
 }
 
+export function missingCameraDataReason(row, mappings, enrolledIds) {
+  if (row.cameraOffSeconds != null) return null;
+  if (row.personId) {
+    if (enrolledIds === null) return "Camera receiver unavailable";
+    return enrolledIds.has(row.personId) ? "No usable camera updates for this date" : "Camera extension not paired";
+  }
+  if (!row.googleUser?.startsWith("users/")) return "Joined without a Google account";
+  const active = mappings.filter((entry) => entry.mappingStatus === "ACTIVE");
+  const identityMatch = active.find((entry) => entry.externalIdentityRef === row.googleUser);
+  if (identityMatch) {
+    return identityMatch.wfhTrackingEnabled ? "Meet display name doesn't match the roster" : "WFH tracking is disabled";
+  }
+  const names = new Set((row.meetDisplayName ?? "").split(" / ").map(normalizedMeetName).filter(Boolean));
+  const nameMatches = active.filter((entry) => names.has(normalizedMeetName(entry.employeeName)) ||
+    names.has(normalizedMeetName(entry.verifiedMeetDisplayName)));
+  return nameMatches.length === 1 && nameMatches[0].externalIdentityRef
+    ? "Google account doesn't match the roster link" : "Google account not linked to the roster";
+}
+
 function previewRows(sessions, period, timeZone, mappings, namedEmployeesOnly = false, includeUnmatched = false) {
   const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
   const byUser = Map.groupBy(sessions, (session) => session.user);

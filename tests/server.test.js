@@ -567,6 +567,17 @@ test("enforces HR/admin access and stores downloadable workbooks", async (t) => 
   assert.equal(simplified.sourceReportId, draft.id);
   assert.equal(simplified.filename, "AttendanceRecord_Simplified_November_2026.xlsx");
 
+  const reviewUrl = `${baseUrl}/api/hr/workbooks/${simplified.id}/month-end-review`;
+  assert.equal((await fetch(reviewUrl, { headers: { Cookie: admin.cookie } })).status, 403);
+  const monthEndResponse = await fetch(reviewUrl, { headers: { Cookie: hr.cookie } });
+  assert.equal(monthEndResponse.status, 200);
+  const monthEndReview = await monthEndResponse.json();
+  assert.equal(monthEndReview.reportMonth, "2026-11");
+  for (const key of ["unmatched", "openSessions", "skippedWfh", "warnings"]) {
+    assert.ok(Array.isArray(monthEndReview[key]));
+  }
+  assert.ok(monthEndReview.warnings.some((warning) => warning.includes("source detailed workbook")));
+
   const listBeforeSimplifiedPublish = await fetch(`${baseUrl}/api/workbooks`, {
     headers: { Cookie: admin.cookie },
   });

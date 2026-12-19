@@ -1,3 +1,4 @@
+import { missingCameraDataReason } from "../server/google-meet-preview.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { previewGoogleMeetAttendance } from "../server/google-meet-preview.js";
@@ -100,4 +101,20 @@ test("live preview hides a mapped account when its Meet display name is differen
     },
   });
   assert.deepEqual(result.rows, []);
+});
+
+test("explains missing camera data using the Meet link and camera enrollment", () => {
+  const mappings = [{
+    personId: "15", employeeName: "Sample Person", externalIdentityRef: "users/123",
+    mappingStatus: "ACTIVE", wfhTrackingEnabled: true,
+  }];
+  const linked = { personId: "15", googleUser: "users/123", meetDisplayName: "Sample Person" };
+  assert.equal(missingCameraDataReason({ ...linked, cameraOffSeconds: 0 }, mappings, new Set()), null);
+  assert.equal(missingCameraDataReason(linked, mappings, new Set()), "Camera extension not paired");
+  assert.equal(missingCameraDataReason(linked, mappings, new Set(["15"])), "No usable camera updates for this date");
+  assert.equal(missingCameraDataReason(linked, mappings, null), "Camera receiver unavailable");
+  assert.equal(
+    missingCameraDataReason({ ...linked, personId: null, googleUser: "users/456" }, mappings, new Set()),
+    "Google account doesn't match the roster link",
+  );
 });

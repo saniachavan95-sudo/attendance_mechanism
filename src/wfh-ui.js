@@ -177,21 +177,83 @@ function renderRosterView() {
   const hasEmployees = Boolean(state?.mappings.length) && Boolean(csrfToken);
   const showCards = rosterView === "cards";
   const showChart = rosterView === "chart";
+  const showSetup = rosterView === "setup" && Boolean(state?.canManageEmployeeSetup);
+  byId("hr-employee-setup-view").hidden = !state?.canManageEmployeeSetup;
+  byId("hr-employee-setup-view").setAttribute("aria-pressed", String(showSetup));
+  byId("hr-employee-setup").hidden = !hasEmployees || !showSetup;
   byId("hr-attendance-view-controls").hidden = !hasEmployees;
   byId("hr-attendance-chart").hidden = !hasEmployees || !showChart;
   byId("hr-attendance-cards").hidden = !hasEmployees || !showCards;
   byId("hr-overview-roster-table").hidden = !hasEmployees || rosterView !== "table";
-  byId("hr-attendance-month-label").hidden = rosterView === "table";
+  byId("hr-attendance-month-label").hidden = !showChart && !showCards;
   byId("hr-attendance-chart-view").setAttribute("aria-pressed", String(showChart));
   byId("hr-attendance-card-view").setAttribute("aria-pressed", String(showCards));
   byId("hr-attendance-table-view").setAttribute("aria-pressed", String(rosterView === "table"));
   if (!hasEmployees || rosterView === "table") return;
+  if (showSetup) {
+    renderEmployeeSetup();
+    return;
+  }
+  if (!showChart && !showCards) return;
   const picker = byId("hr-attendance-month");
   if (!/^\d{4}-(?:0[1-9]|1[0-2])$/.test(picker.value)) picker.value = todayInIndia().slice(0, 7);
   const month = picker.value;
   const savedDays = savedAttendanceDays(month);
   if (showChart) renderAttendanceChart(savedDays);
   else renderAttendanceCards(month, savedDays);
+}
+
+function renderEmployeeSetup() {
+  const filter = byId("hr-employee-setup-filter").value;
+  const status = byId("hr-employee-setup-status");
+  const rows = byId("hr-employee-setup-rows");
+  rows.replaceChildren();
+  const camera = new Map((state.cameraSetup ?? []).map((entry) => [entry.personId, entry]));
+  const clock = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric",
+    hour: "numeric", minute: "2-digit", second: "2-digit",
+  });
+  const active = state.mappings.filter((entry) => entry.mappingStatus === "ACTIVE");
+  for (const employee of active) {
+    const enrollment = camera.get(employee.personId);
+    const waiting = Boolean(employee.workEmailPending || !employee.registeredEmail);
+    const needsSetup = waiting || !employee.externalIdentityRef || (state.cameraSetup !== null && !enrollment?.enrolled);
+    if ((filter === "waiting-email" && !waiting) || (filter === "needs-setup" && !needsSetup)) continue;
+    const row = document.createElement("tr");
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.checked = Boolean(employee.workEmailPending);
+    toggle.setAttribute("aria-label", employee.employeeName + " is waiting for a work email");
+    toggle.addEventListener("change", async () => {
+      toggle.disabled = true;
+      try {
+        const updated = await requestJson("/api/hr/employee-mappings/" + encodeURIComponent(employee.personId),
+          putOptions({ workEmailPending: toggle.checked }));
+        employee.workEmailPending = updated.workEmailPending;
+        renderEmployeeSetup();
+      } catch (error) {
+        toggle.checked = Boolean(employee.workEmailPending);
+        status.textContent = error.message;
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+    const waitingCell = document.createElement("td");
+    waitingCell.append(toggle);
+    row.append(
+      makeCell(employee.employeeName + " (" + employee.personId + ")"),
+      makeCell(waiting ? "Waiting for work email" : employee.registeredEmail),
+      makeCell(employee.externalIdentityRef ? "Linked" : "Unlinked"),
+      makeCell(state.cameraSetup === null ? "Status unavailable" :
+        enrollment?.enrolled ? "Paired" : enrollment ? "Code pending" : "Not paired"),
+      makeCell(enrollment?.lastUpdateAt ? clock.format(new Date(enrollment.lastUpdateAt)) : "—"),
+      waitingCell,
+    );
+    rows.append(row);
+  }
+  status.textContent = rows.children.length
+    ? "Showing " + rows.children.length + " of " + active.length + " active employees"
+    : "No employees match this filter.";
 }
 
 function savedAttendanceDays(month) {
@@ -558,6 +620,12 @@ function initializeHandlers() {
     renderRosterView();
   });
   byId("hr-attendance-month").addEventListener("change", renderRosterView);
+  byId("hr-employee-setup-view").addEventListener("click", () => {
+    rosterView = "setup";
+    renderRosterView();
+    void refreshWfhRoster();
+  });
+  byId("hr-employee-setup-filter").addEventListener("change", renderRosterView);
   const addEmployee = byId("hr-roster-add-form");
   const addStatus = byId("hr-roster-add-status");
   const resetEmployeeForm = () => {
@@ -796,6 +864,13 @@ function initializeHandlers() {
         else if (entry.attendanceDate === today) statusLabel.className = "wfh-meet-status wfh-meet-status-active";
         const meetStatus = document.createElement("td");
         meetStatus.append(statusLabel);
+        const cameraCell = makeCell(entry.cameraOffSeconds == null ? "No camera data" : durationLabel(entry.cameraOffSeconds));
+        if (entry.cameraOffSeconds == null && entry.cameraDataReason) {
+          const reason = document.createElement("small");
+          reason.className = "wfh-camera-data-reason";
+          reason.textContent = entry.cameraDataReason;
+          cameraCell.append(reason);
+        }
         row.append(
           makeCell(entry.meetDisplayName || "Name unavailable"),
           makeCell(formatMeetDate(entry.attendanceDate)),
@@ -804,7 +879,7 @@ function initializeHandlers() {
           meetStatus,
           makeMeetSessionsCell(entry, expandedSessions, liveThrough),
           makeCell(hasOpenSession && totalSeconds !== null ? totalLabel + (liveThrough ? " so far" : " recorded") : totalLabel),
-          makeCell(entry.cameraOffSeconds == null ? "No camera data" : durationLabel(entry.cameraOffSeconds)),
+          cameraCell,
           status,
         );
         meetRows.append(row);

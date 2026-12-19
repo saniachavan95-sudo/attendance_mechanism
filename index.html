@@ -34,6 +34,7 @@
           </button>
           <div id="session-controls" class="session-controls" hidden>
             <span id="role-badge" class="role-badge"></span>
+            <button id="hr-activity-open" class="text-button" type="button" hidden>HR activity</button>
             <button id="owner-review-open" class="text-button" type="button" hidden>Review private changes</button>
             <button id="logout-button" class="text-button" type="button">Sign out</button>
           </div>
@@ -182,9 +183,30 @@
                     <button id="hr-attendance-table-view" class="secondary-button" type="button" aria-controls="hr-overview-roster-table" aria-pressed="true">Roster table</button>
                     <button id="hr-attendance-card-view" class="secondary-button" type="button" aria-controls="hr-attendance-cards" aria-pressed="false">Calendars</button>
                     <button id="hr-attendance-chart-view" class="secondary-button" type="button" aria-controls="hr-attendance-chart" aria-pressed="false">Graph</button>
+                    <button id="hr-employee-setup-view" class="secondary-button" type="button" aria-controls="hr-employee-setup" aria-pressed="false" hidden>Employee setup</button>
                   </div>
                   <label id="hr-attendance-month-label" for="hr-attendance-month" hidden>Month <input id="hr-attendance-month" type="month"></label>
                 </div>
+                <section id="hr-employee-setup" aria-labelledby="hr-employee-setup-title" hidden>
+                  <div class="wfh-panel-heading">
+                    <h3 id="hr-employee-setup-title">Employee setup</h3>
+                    <label for="hr-employee-setup-filter">Show employees
+                      <select id="hr-employee-setup-filter">
+                        <option value="all">All employees</option>
+                        <option value="needs-setup">Needs setup</option>
+                        <option value="waiting-email">Waiting for work email</option>
+                      </select>
+                    </label>
+                  </div>
+                  <p class="wfh-help">A linked account can be a previous Google account. Verify the work account after the employee joins Meet.</p>
+                  <p id="hr-employee-setup-status" class="wfh-help" role="status"></p>
+                  <div class="table-wrap">
+                    <table class="workbooks-table">
+                      <thead><tr><th scope="col">Employee</th><th scope="col">Registered work email</th><th scope="col">Google Meet</th><th scope="col">Camera extension</th><th scope="col">Last camera update (IST)</th><th scope="col">Waiting for work email</th></tr></thead>
+                      <tbody id="hr-employee-setup-rows"></tbody>
+                    </table>
+                  </div>
+                </section>
                 <section id="hr-attendance-chart" aria-labelledby="hr-attendance-chart-title" hidden>
                   <h3 id="hr-attendance-chart-title">Saved WFH days by employee</h3>
                   <p class="attendance-card-legend">Select an employee to see their saved dates.</p>
@@ -539,6 +561,39 @@
               <button class="secondary-button button-danger" value="delete">Delete employee</button>
             </div>
           </form>
+        </dialog>
+        <dialog id="month-end-review-dialog" class="wfh-sync-dialog" aria-labelledby="month-end-review-title">
+          <div class="owner-review-shell">
+            <header>
+              <h2 id="month-end-review-title">Month-end review</h2>
+              <form method="dialog"><button class="secondary-button" type="submit" autofocus>Close</button></form>
+            </header>
+            <p id="month-end-review-status" role="status"></p>
+            <div id="month-end-review-results"></div>
+            <button id="month-end-confirm-publish" class="publish-button" type="button" disabled>Publish report</button>
+          </div>
+        </dialog>
+        <dialog id="hr-activity-dialog" class="wfh-sync-dialog" aria-labelledby="hr-activity-title">
+          <div class="owner-review-shell">
+            <header>
+              <h2 id="hr-activity-title">HR activity</h2>
+              <form method="dialog"><button class="secondary-button" type="submit" autofocus>Close</button></form>
+            </header>
+            <label for="hr-activity-filter">Show changes</label>
+            <select id="hr-activity-filter">
+              <option value="all">All changes</option>
+              <option value="pending">To review</option>
+              <option value="reviewed">Changes saved</option>
+              <option value="undone">Undone</option>
+            </select>
+            <div class="employee-edit-fields">
+              <label>Employee <input id="hr-activity-employee" type="search" placeholder="Name or Person ID"></label>
+              <label>Change date <input id="hr-activity-date" type="date"></label>
+              <label>Action <select id="hr-activity-action"><option value="">All actions</option></select></label>
+            </div>
+            <p id="hr-activity-status" role="status"></p>
+            <div id="hr-activity-entries"></div>
+          </div>
         </dialog>
         <dialog id="owner-review-dialog" class="wfh-sync-dialog" aria-labelledby="owner-review-title">
           <div class="owner-review-shell">

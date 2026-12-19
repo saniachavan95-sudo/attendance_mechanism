@@ -47,6 +47,7 @@ export async function cameraTeamStatus(now = Date.now()) {
   return (await readCameraTeam()).filter((record) => record.tokenHash || record.invite?.expiresAt > now)
     .map(({ personId, tokenHash, last }) => ({
       personId, enrolled: Boolean(tokenHash),
+      lastUpdateAt: Number.isFinite(last?.at) ? new Date(last.at).toISOString() : null,
       connected: Boolean(tokenHash && last?.processMarker === processMarker && now - last.at <= 15000 && last.state !== "DISCONNECTED"),
     }));
 }

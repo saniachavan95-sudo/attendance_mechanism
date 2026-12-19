@@ -6,7 +6,7 @@ document.getElementById("connect").onclick = async () => {
     if (!/^[a-f0-9]{64}$/.test(pairing.code ?? pairing.token) || !/^[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(pairing.meetingCode)
       || !(Date.parse(pairing.expiresAt) > Date.now())) throw Error("Invalid or expired pairing code.");
     if (pairing.code) {
-      const response = await fetch("https://care-primary-voters-peterson.trycloudflare.com/api/local/camera-team/enroll", {
+      const response = await fetch("https://brown-requires-ssl-slope.trycloudflare.com/api/local/camera-team/enroll", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: pairing.code }), credentials: "omit",
       });
